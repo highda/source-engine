@@ -14,6 +14,7 @@
 #include "cl_demo.h"
 #include "host_state.h"
 #include "host.h"
+#include "enginethreads.h"
 #include "gl_matsysiface.h"
 #include "vgui_baseui_interface.h"
 #include "tier0/icommandline.h"
@@ -1865,6 +1866,27 @@ void CClientState::FinishSignonState_New()
 	CL_InstallAndInvokeClientStringTableCallbacks();
 
 #ifdef PLATFORM_VITA
+	// create the shader pairs this map drew in earlier sessions
+	// (cfg/vita_shaders/<map>.cfg, shaderapidx9 vertexshaderdx8.cpp) here,
+	// under the loading screen, rather than at their first draw
+	if ( ConCommandBase *pShadersCmd = g_pCVar->FindCommandBase( "vita_shaders_map" ) )
+	{
+		if ( pShadersCmd->IsCommand() )
+		{
+			so_load_mark( "shader preload start" );
+			// single-threaded meanwhile: it reads the shader pair cache, which
+			// the render thread selects pairs from while it draws
+			const bool bThreading = materials->AllowThreading( false, g_nMaterialSystemThread );
+			CCommand shadersArgs;
+			char szShadersCmd[ 128 ];
+			V_snprintf( szShadersCmd, sizeof( szShadersCmd ), "vita_shaders_map %s", m_szLevelBaseName );
+			shadersArgs.Tokenize( szShadersCmd );
+			static_cast< ConCommand * >( pShadersCmd )->Dispatch( shadersArgs );
+			materials->AllowThreading( bThreading, g_nMaterialSystemThread );
+			so_load_mark( "shader preload done" );
+		}
+	}
+
 	// log the shader compiles this step costs (with -vita_shaders_eager, Source
 	// creates some of the materials' shaders here; most come earlier, with
 	// the server's model precache)

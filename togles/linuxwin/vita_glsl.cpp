@@ -312,6 +312,20 @@ void VitaConvertGLSL( const char *pSource, int nLength, bool bFragment, std::str
 {
 	out.assign( pSource, nLength );
 
+	// The translator's "// trans#0 label:<file, static and dynamic combo>"
+	// line names the shader for the pair cache (CGLMProgram reads it from
+	// its own copy of the text). vitaGL's shader cache is keyed by a hash of
+	// the source, and shaders created without a label had "label:none": keep
+	// that, so labeling them doesn't change any cache key
+	size_t label = out.find( "// trans#" );
+	if ( label != std::string::npos )
+	{
+		size_t value = out.find( "label:", label );
+		size_t eol = out.find( '\n', label );
+		if ( value != std::string::npos && ( eol == std::string::npos || value < eol ) )
+			out.replace( value + 6, ( eol == std::string::npos ? out.size() : eol ) - ( value + 6 ), "none" );
+	}
+
 	size_t version = out.find( "#version 300 es" );
 	if ( version != std::string::npos )
 		out.replace( version, 15, "#version 100" );

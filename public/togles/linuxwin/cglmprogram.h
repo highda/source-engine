@@ -233,6 +233,8 @@ struct GLMShaderPairInfo
 	char	m_psName[ 128 ];
 	int		m_psStaticIndex;
 	int		m_psDynamicIndex;
+
+	long long	m_lastMark;		// when the pair was last selected (CGLMShaderPairCache::m_mark at the time)
 };
 
 #ifdef PLATFORM_VITA

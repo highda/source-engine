@@ -5288,6 +5288,20 @@ void Host_Shutdown(void)
 	// so leave now; the OS reclaims memory, threads and the GPU, as most Vita
 	// ports do. Back to LiveArea.
 	Msg( "[vita] quit: config written, server shut down; exiting the process\n" );
+	// The current map's shader pairs (cfg/vita_shaders, vertexshaderdx8.cpp):
+	// the shader API's own shutdown, which would save them, is skipped here.
+	// Single-threaded first, so the render thread isn't selecting pairs from
+	// the cache while it's read
+	if ( ConCommandBase *pShadersCmd = g_pCVar->FindCommandBase( "vita_shaders_save" ) )
+	{
+		if ( pShadersCmd->IsCommand() )
+		{
+			materials->AllowThreading( false, g_nMaterialSystemThread );
+			CCommand shadersArgs;
+			shadersArgs.Tokenize( "vita_shaders_save" );
+			static_cast< ConCommand * >( pShadersCmd )->Dispatch( shadersArgs );
+		}
+	}
 	so_exit_process( 0 );
 #endif
 

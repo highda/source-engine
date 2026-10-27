@@ -794,6 +794,19 @@ private:
 	SOCKET m_RemoteShaderCompileSocket;
 #endif
 
+#ifdef PLATFORM_VITA
+public:
+	// Per-map shader pairs (vita_shaders_map, vita_shaders_save): the pairs
+	// a map drew are kept in cfg/vita_shaders/<map>.cfg and created at its
+	// next load, so they don't hitch the first time they're drawn
+	void VitaShadersForMap( const char *pszMap );
+	void VitaSaveShaders();
+
+private:
+	char m_szVitaShaderMap[64];		// the map the pairs are recorded for ("" for none)
+	long long m_nVitaShaderMark;	// pairs selected after this mark were drawn on it
+	CUtlDict< int, int > m_VitaKnownPairs;	// the pairs in its file
+#endif
 };
 
 
@@ -814,6 +827,8 @@ CShaderManager::CShaderManager() :
 {
 	m_bCreateShadersOnDemand = false;
 #ifdef PLATFORM_VITA
+	m_szVitaShaderMap[0] = 0;
+	m_nVitaShaderMark = 0;
 	m_VitaPrepared.SetLessFunc( DefLessFunc( uint64 ) );
 #endif
 
@@ -981,6 +996,9 @@ void CShaderManager::Shutdown()
 	{
 		SaveShaderCache("glshaders.cfg");
 	}
+#endif
+#ifdef PLATFORM_VITA
+	VitaSaveShaders();	// quitting: the current map's pairs
 #endif
 
 	DestroyAllShaders();
@@ -3129,6 +3147,30 @@ bool	CShaderManager::LoadShaderCache( char *cacheName )
 				// and sanity check the indices..
 				if ( (nVertexShaderDynamicIndex>=0) && (nPixelShaderDynamicIndex>=0) )
 				{
+#ifdef PLATFORM_VITA
+					// Shaders created on demand (-shadersondemand) have no hardware
+					// shaders until drawn: create the two the pair needs, as the
+					// first draw would (SetVertexShader, SetPixelShader)
+					if ( m_bCreateShadersOnDemand )
+					{
+						ShaderStaticCombos_t &vsCombos = m_VertexShaderDict[vertexShader].m_ShaderStaticCombos;
+						ShaderStaticCombos_t &psCombos = m_PixelShaderDict[pixelShader].m_ShaderStaticCombos;
+						if ( nVertexShaderDynamicIndex < vsCombos.m_nCount && vsCombos.m_pHardwareShaders[nVertexShaderDynamicIndex] == INVALID_HARDWARE_SHADER && vsCombos.m_pCreationData )
+						{
+							ShaderStaticCombos_t::ShaderCreationData_t *pCreationData = &vsCombos.m_pCreationData[nVertexShaderDynamicIndex];
+							char szLabel[256];
+							V_snprintf( szLabel, sizeof( szLabel ), "vs-file %s vs-index %d vs-combo %d", pVertexShaderName, nVertexShaderStaticIndex, nVertexShaderDynamicIndex );
+							vsCombos.m_pHardwareShaders[nVertexShaderDynamicIndex] = CreateD3DVertexShader( ( DWORD * )pCreationData->ByteCode.Base(), pCreationData->ByteCode.Count(), pVertexShaderName, szLabel );
+						}
+						if ( nPixelShaderDynamicIndex < psCombos.m_nCount && psCombos.m_pHardwareShaders[nPixelShaderDynamicIndex] == INVALID_HARDWARE_SHADER && psCombos.m_pCreationData )
+						{
+							ShaderStaticCombos_t::ShaderCreationData_t *pCreationData = &psCombos.m_pCreationData[nPixelShaderDynamicIndex];
+							char szLabel[256];
+							V_snprintf( szLabel, sizeof( szLabel ), "ps-file %s ps-index %d ps-combo %d", pPixelShaderName, nPixelShaderStaticIndex, nPixelShaderDynamicIndex );
+							psCombos.m_pHardwareShaders[nPixelShaderDynamicIndex] = CreateD3DPixelShader( ( DWORD * )pCreationData->ByteCode.Base(), pCreationData->iCentroidMask, pCreationData->ByteCode.Count(), pPixelShaderName, szLabel );
+						}
+					}
+#endif
 					HardwareShader_t hardwareVertexShader = m_VertexShaderDict[vertexShader].m_ShaderStaticCombos.m_pHardwareShaders[nVertexShaderDynamicIndex];
 					HardwareShader_t hardwarePixelShader = m_PixelShaderDict[pixelShader].m_ShaderStaticCombos.m_pHardwareShaders[nPixelShaderDynamicIndex];
 
@@ -3168,6 +3210,131 @@ bool	CShaderManager::LoadShaderCache( char *cacheName )
 	return false;	// have to return a value on Windows build to appease compiler
 #endif
 }
+
+#ifdef PLATFORM_VITA
+//-----------------------------------------------------------------------------
+// Per-map shader pairs. Shaders are created on demand (-shadersondemand), so
+// each new pair hitched its first draw: a GLSL compile on the Vita (0.3-2 s)
+// or, with vitaGL's shader cache warm, a cache read. The pairs a map draws
+// are recorded in cfg/vita_shaders/<map>.cfg (the glshaders.cfg format, see
+// LoadShaderCache) and created during its next load, under the loading
+// screen. Saved at the next map's load and at shutdown, when nothing draws:
+// the render thread selects pairs from the cache while a level runs
+//-----------------------------------------------------------------------------
+static void VitaShaderFile( const char *pszMap, char *pszOut, int nOutSize )
+{
+	V_snprintf( pszOut, nOutSize, "cfg/vita_shaders/%s.cfg", pszMap );
+}
+
+static void VitaPairKey( const char *pszVS, int nVSStatic, int nVSDynamic, const char *pszPS, int nPSStatic, int nPSDynamic, char *pszOut, int nOutSize )
+{
+	V_snprintf( pszOut, nOutSize, "%s:%d:%d|%s:%d:%d", pszVS, nVSStatic, nVSDynamic, pszPS, nPSStatic, nPSDynamic );
+}
+
+// The highest selection mark in the pair cache: pairs selected later are newer
+static long long VitaPairCacheMark()
+{
+	long long nMark = 0;
+	GLMShaderPairInfo info;
+	for ( int i = 0; ; i++ )
+	{
+		Dx9Device()->QueryShaderPair( i, &info );
+		if ( info.m_status < 0 )
+			break;
+		if ( info.m_status == 1 && info.m_lastMark > nMark )
+			nMark = info.m_lastMark;
+	}
+	return nMark;
+}
+
+void CShaderManager::VitaSaveShaders()
+{
+	if ( !m_szVitaShaderMap[0] )
+		return;
+	char szFile[MAX_PATH];
+	VitaShaderFile( m_szVitaShaderMap, szFile, sizeof( szFile ) );
+
+	// the file's pairs, then the ones drawn on the map since its load that it lacks
+	KeyValues *pFile = new KeyValues( k_pszShaderCacheRootKey );
+	KeyValues *pOld = new KeyValues( "" );
+	if ( pOld->LoadFromFile( g_pFullFileSystem, szFile, "MOD" ) && !Q_stricmp( pOld->GetName(), k_pszShaderCacheRootKey ) )
+	{
+		FOR_EACH_SUBKEY( pOld, pKey )
+			pFile->AddSubKey( pKey->MakeCopy() );
+	}
+	pOld->deleteThis();
+
+	int nAdded = 0;
+	GLMShaderPairInfo info;
+	for ( int i = 0; ; i++ )
+	{
+		Dx9Device()->QueryShaderPair( i, &info );
+		if ( info.m_status < 0 )
+			break;
+		if ( info.m_status != 1 || info.m_lastMark <= m_nVitaShaderMark || !info.m_vsName[0] || !info.m_psName[0] ||
+			info.m_vsDynamicIndex < 0 || info.m_psDynamicIndex < 0 )
+			continue;
+		char szKey[320];
+		VitaPairKey( info.m_vsName, info.m_vsStaticIndex, info.m_vsDynamicIndex, info.m_psName, info.m_psStaticIndex, info.m_psDynamicIndex, szKey, sizeof( szKey ) );
+		if ( m_VitaKnownPairs.Find( szKey ) != m_VitaKnownPairs.InvalidIndex() )
+			continue;
+		m_VitaKnownPairs.Insert( szKey, 0 );
+		KeyValues *pProgramKey = pFile->CreateNewKey();
+		pProgramKey->SetString( "vs", info.m_vsName );
+		pProgramKey->SetString( "ps", info.m_psName );
+		pProgramKey->SetInt( "vs_static", info.m_vsStaticIndex );
+		pProgramKey->SetInt( "ps_static", info.m_psStaticIndex );
+		pProgramKey->SetInt( "vs_dynamic", info.m_vsDynamicIndex );
+		pProgramKey->SetInt( "ps_dynamic", info.m_psDynamicIndex );
+		nAdded++;
+	}
+	if ( nAdded )
+	{
+		g_pFullFileSystem->CreateDirHierarchy( "cfg/vita_shaders", "MOD" );
+		pFile->SaveToFile( g_pFullFileSystem, szFile, "MOD" );
+	}
+	Msg( "vita_shaders: %s: %d pairs recorded, %d new\n", m_szVitaShaderMap, m_VitaKnownPairs.Count(), nAdded );
+	pFile->deleteThis();
+}
+
+void CShaderManager::VitaShadersForMap( const char *pszMap )
+{
+	VitaSaveShaders();	// the previous map's
+
+	V_strncpy( m_szVitaShaderMap, pszMap, sizeof( m_szVitaShaderMap ) );
+	m_VitaKnownPairs.Purge();
+	// before the preload: the pairs it links are this map's too
+	m_nVitaShaderMark = VitaPairCacheMark();
+
+	char szFile[MAX_PATH];
+	VitaShaderFile( pszMap, szFile, sizeof( szFile ) );
+	KeyValues *pFile = new KeyValues( "" );
+	if ( pFile->LoadFromFile( g_pFullFileSystem, szFile, "MOD" ) && !Q_stricmp( pFile->GetName(), k_pszShaderCacheRootKey ) )
+	{
+		FOR_EACH_SUBKEY( pFile, pKey )
+		{
+			char szKey[320];
+			VitaPairKey( pKey->GetString( "vs" ), pKey->GetInt( "vs_static" ), pKey->GetInt( "vs_dynamic" ),
+				pKey->GetString( "ps" ), pKey->GetInt( "ps_static" ), pKey->GetInt( "ps_dynamic" ), szKey, sizeof( szKey ) );
+			if ( m_VitaKnownPairs.Find( szKey ) == m_VitaKnownPairs.InvalidIndex() )
+				m_VitaKnownPairs.Insert( szKey, 0 );
+		}
+		LoadShaderCache( szFile );	// creates and links them, logs how many
+	}
+	pFile->deleteThis();
+}
+
+CON_COMMAND( vita_shaders_map, "Vita: save the previous map's shader pairs and create this map's (cfg/vita_shaders/<map>.cfg); the engine runs it at each map load" )
+{
+	if ( args.ArgC() >= 2 )
+		s_ShaderManager.VitaShadersForMap( args[1] );
+}
+
+CON_COMMAND( vita_shaders_save, "Vita: save the shader pairs drawn on the current map to cfg/vita_shaders/<map>.cfg" )
+{
+	s_ShaderManager.VitaSaveShaders();
+}
+#endif
 
 
 	
@@ -3561,12 +3728,17 @@ void CShaderManager::SetVertexShader( VertexShader_t shader )
 #endif
 
 #ifdef PLATFORM_VITA
+		// labeled as at a full creation (CreateDynamicCombos_Ver5), which is
+		// where the shader pair cache gets the names and combos it saves
+		// (vita_shaders_save)
+		char szLabel[256];
+		V_snprintf( szLabel, sizeof( szLabel ), "vs-file %s vs-index %d vs-combo %d", m_ShaderSymbolTable.String( vshLookup.m_Name ), vshLookup.m_nStaticIndex, vshIndex );
 		const uint64_t nVitaStart = so_perf_now();
-#endif
-		dxshader = CreateD3DVertexShader( ( DWORD * )pCreationData->ByteCode.Base(), pCreationData->ByteCode.Count(), m_ShaderSymbolTable.String( vshLookup.m_Name ) );
-#ifdef PLATFORM_VITA
+		dxshader = CreateD3DVertexShader( ( DWORD * )pCreationData->ByteCode.Base(), pCreationData->ByteCode.Count(), m_ShaderSymbolTable.String( vshLookup.m_Name ), szLabel );
 		so_shader_record( 1, m_ShaderSymbolTable.String( vshLookup.m_Name ), vshLookup.m_nStaticIndex, vshIndex,
 			(unsigned)( so_perf_now() - nVitaStart ), dxshader == INVALID_HARDWARE_SHADER );
+#else
+		dxshader = CreateD3DVertexShader( ( DWORD * )pCreationData->ByteCode.Base(), pCreationData->ByteCode.Count(), m_ShaderSymbolTable.String( vshLookup.m_Name ) );
 #endif
 
 #ifdef DYNAMIC_SHADER_COMPILE 
@@ -3671,12 +3843,14 @@ void CShaderManager::SetPixelShader( PixelShader_t shader )
 
 		const char *pShaderName = m_ShaderSymbolTable.String( pshLookup.m_Name );
 #ifdef PLATFORM_VITA
+		char szLabel[256];	// see SetVertexShader
+		V_snprintf( szLabel, sizeof( szLabel ), "ps-file %s ps-index %d ps-combo %d", pShaderName, pshLookup.m_nStaticIndex, pshIndex );
 		const uint64_t nVitaStart = so_perf_now();
-#endif
-		dxshader = CreateD3DPixelShader( ( DWORD * )pCreationData->ByteCode.Base(), pCreationData->iCentroidMask, pCreationData->ByteCode.Count(), pShaderName );
-#ifdef PLATFORM_VITA
+		dxshader = CreateD3DPixelShader( ( DWORD * )pCreationData->ByteCode.Base(), pCreationData->iCentroidMask, pCreationData->ByteCode.Count(), pShaderName, szLabel );
 		so_shader_record( 0, pShaderName, pshLookup.m_nStaticIndex, pshIndex,
 			(unsigned)( so_perf_now() - nVitaStart ), dxshader == INVALID_HARDWARE_SHADER );
+#else
+		dxshader = CreateD3DPixelShader( ( DWORD * )pCreationData->ByteCode.Base(), pCreationData->iCentroidMask, pCreationData->ByteCode.Count(), pShaderName );
 #endif
 
 #ifdef DYNAMIC_SHADER_COMPILE 
