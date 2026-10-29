@@ -20,6 +20,7 @@
 
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/clib.h>
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
@@ -190,10 +191,13 @@ extern "C" int __wrap_sceClibPrintf( const char *fmt, ... )
 	if ( slot >= 0 && ++s_Counts[slot] > VITAGL_LOG_REPEATS )
 		return len;
 
-	so_log_write( "vitaGL: " );
-	so_log_write( buf );
+	// through so_trace so the line also reaches the debug bridge stream;
+	// vitaGL ends its messages with a newline, so_trace adds its own
+	if ( len > 0 && buf[len - 1] == '\n' )
+		buf[len - 1] = 0;
+	so_trace( "vitaGL: %s", buf );
 	if ( slot >= 0 && s_Counts[slot] == VITAGL_LOG_REPEATS )
-		so_log_write( "vitaGL: (further repeats of the message above are not logged)\n" );
+		so_trace( "vitaGL: (further repeats of the message above are not logged)" );
 	return len;
 }
 

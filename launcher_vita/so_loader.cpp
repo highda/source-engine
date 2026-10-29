@@ -34,6 +34,8 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/modulemgr.h>
+#include <psp2/vshbridge.h>
+#include "vdb_user.h"
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
@@ -130,6 +132,19 @@ extern "C" void so_trace( const char *fmt, ... )
 	line[len] = '\0';
 
 	so_log_write( line );
+
+	// The debug bridge (vdb, an optional kernel plugin for USB debugging):
+	// when loaded, every line also goes to its log ring, which streams to
+	// the host over USB while the game runs. Detected once; the weak stub
+	// makes the import optional
+	static int s_nVdb = -1;
+	if ( s_nVdb < 0 )
+	{
+		char searchBuf[256];
+		s_nVdb = _vshKernelSearchModuleByName( "VDB", searchBuf ) >= 0 ? 1 : 0;
+	}
+	if ( s_nVdb )
+		vdb_write( line, len );
 }
 
 // The log stays open: sceIoWrite has no user-side buffering, so lines reach

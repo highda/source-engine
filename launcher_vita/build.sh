@@ -113,12 +113,12 @@ link_launcher() {
 		-Wl,--wrap=free -Wl,--wrap=malloc_usable_size -Wl,--wrap=mallinfo -Wl,--wrap=setvbuf \
 		-Wl,--wrap=pthread_mutex_lock -Wl,--wrap=pthread_cond_timedwait -Wl,--wrap=usleep -Wl,--wrap=sceKernelWaitEventFlag \
 		"$OUT/main.o" "$OUT/so_loader.o" "$OUT/vita_stubs.o" "$OUT/vita_iconv.o" "$OUT/exports.o" \
-		-o "$OUT/$NAME.elf" $VITAGL_LDFLAGS \
+		-o "$OUT/$NAME.elf" $VITAGL_LDFLAGS -L"$SRC/lib" \
 		-Wl,--start-group \
 		-lSDL2 -lvitaGL -lvitashark -lSceShaccCgExt -lmathneon \
 		-lfreetype -lpng -ljpeg -lz -lbz2 -lopus \
 		-lstdc++ -lm -lpthread -lc \
-		-lkubridge_stub_weak -lSceVshBridge_stub -ltaihen_stub -lSceShaccCg_stub \
+		-lkubridge_stub_weak -lVDB_365_stub_weak -lSceVshBridge_stub -ltaihen_stub -lSceShaccCg_stub \
 		-lSceAppMgr_stub -lSceAppUtil_stub -lSceAudio_stub -lSceAudioIn_stub \
 		-lSceCommonDialog_stub -lSceCtrl_stub -lSceDisplay_stub -lSceGxm_stub \
 		-lSceHid_stub -lSceIme_stub -lSceKernelDmacMgr_stub -lSceKernelModulemgr_stub -lSceKernelThreadMgr_stub \
