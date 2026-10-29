@@ -16,6 +16,9 @@
 #include "materialsystem/imaterialsystem.h"
 #include "tier1/callqueue.h"
 #include "tier1/memstack.h"
+#ifdef PLATFORM_VITA
+#include "vita_perf.h"
+#endif
 
 class IMaterialInternal;
 
@@ -23,6 +26,18 @@ class IMaterialInternal;
 // Special call queue that knows (a) single threaded access, and (b) all
 // functions called after last function added
 //-----------------------------------------------------------------------------
+
+#ifdef PLATFORM_VITA
+enum { VITA_QUEUE_STATS = 64 };
+struct VitaQueueStat_t
+{
+	const void *pKey;
+	char szName[24];
+	unsigned nCount;
+};
+static VitaQueueStat_t s_VitaQueueStats[VITA_QUEUE_STATS];
+static int s_nVitaQueueStats;
+#endif
 
 class CMatCallQueue
 {
@@ -74,6 +89,40 @@ public:
 			{
 				m_nBreakSerialNumber = (unsigned)-1;
 			}
+#endif
+#ifdef PLATFORM_VITA
+			// Vita profile (vita_profile 1): the render thread's time per
+			// queued call type, keyed by the functor's vtable and sampled 1
+			// in 8 (two clock reads per call would cost more than the calls),
+			// logged as "q8 <vtable>" with the time scaled by 8 and the
+			// sample count. The address maps to a name with nm on
+			// libmaterialsystem.so ("vtable for CFunctor...") less the
+			// module's text base from the boot log
+			if ( so_profile_enabled() )
+			{
+				const void *pKey = *(const void * const *)pFunctor;
+				int i;
+				for ( i = 0; i < s_nVitaQueueStats; i++ )
+					if ( s_VitaQueueStats[i].pKey == pKey )
+						break;
+				if ( i == s_nVitaQueueStats && i < VITA_QUEUE_STATS )
+				{
+					s_VitaQueueStats[i].pKey = pKey;
+					snprintf( s_VitaQueueStats[i].szName, sizeof( s_VitaQueueStats[i].szName ), "q8 %p", pKey );
+					s_nVitaQueueStats++;
+				}
+				if ( i < VITA_QUEUE_STATS && ( ++s_VitaQueueStats[i].nCount & 7 ) == 0 )
+				{
+					uint64_t nStart = so_perf_now();
+					(*pFunctor)();
+					so_profile_add( NULL, s_VitaQueueStats[i].szName, ( so_perf_now() - nStart ) * 8 );
+				}
+				else
+				{
+					(*pFunctor)();
+				}
+			}
+			else
 #endif
 			(*pFunctor)();
 			pFunctor->Release();

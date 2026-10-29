@@ -37,6 +37,7 @@
 
 #include "convar.h"
 
+#include "vita_perf.h"
 #include "glmgr_flush.inl"
 
 #ifdef OSX
@@ -2835,6 +2836,7 @@ void GLMContext::BindTexToTMU( CGLMTex *pTex, int tmu )
 #endif
 
 	GLMPRINTF(("--- GLMContext::BindTexToTMU tex %p GL name %d -> TMU %d ", pTex, pTex ? pTex->m_texName : -1, tmu ));
+	VITA_PERF_COUNT( VITA_PERF_TEX_BIND, 1 );
 
 	CheckCurrent();
 		

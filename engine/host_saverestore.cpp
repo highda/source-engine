@@ -660,8 +660,17 @@ static ConVar save_asyncdelay( "save_asyncdelay", "0", 0, "For testing, adds thi
 // Purpose: save a game with the given name/comment
 //			note: Added S_ExtraUpdate calls to fix audio pops in autosaves
 //-----------------------------------------------------------------------------
+#ifdef PLATFORM_VITA
+static char g_szVitaSaveStateLine[256];	// -vitadebug: SaveGameState's split, printed with the save's line
+#endif
+
 int CSaveRestore::SaveGameSlot( const char *pSaveName, const char *pSaveComment, bool onlyThisLevel, bool bSetMostRecent, const char *pszDestMap, const char *pszLandmark )
 {
+#ifdef PLATFORM_VITA
+	const double flVitaSaveStart = Plat_FloatTime();
+	double flVitaSaveWaited = 0, flVitaSaveState = 0;
+#endif
+
 	if ( save_disable.GetBool()  )
 	{
 		return 0;
@@ -687,6 +696,9 @@ int CSaveRestore::SaveGameSlot( const char *pSaveName, const char *pSaveComment,
 
 	S_ExtraUpdate();
 	FinishAsyncSave();
+#ifdef PLATFORM_VITA
+	flVitaSaveWaited = Plat_FloatTime();
+#endif
 	SaveResetMemory();
 	S_ExtraUpdate();
 
@@ -748,6 +760,9 @@ int CSaveRestore::SaveGameSlot( const char *pSaveName, const char *pSaveComment,
 		m_szSaveGameName[ 0 ] = 0;
 		return 0;	
 	}
+#ifdef PLATFORM_VITA
+	flVitaSaveState = Plat_FloatTime();
+#endif
 	S_ExtraUpdate();
 
 	//---------------------------------
@@ -870,6 +885,19 @@ int CSaveRestore::SaveGameSlot( const char *pSaveName, const char *pSaveComment,
 	S_ExtraUpdate();
 
 	DispatchAsyncSave();
+#ifdef PLATFORM_VITA
+	{
+		// -vitadebug: where a save's main-thread time goes (autosaves hitch
+		// mid-game): waiting for the previous async save, the entity state
+		// (SaveGameState), the save header and its queueing
+		static const bool s_bVitaDebug = CommandLine()->CheckParm( "-vitadebug" ) != NULL;
+		const double flEnd = Plat_FloatTime();
+		if ( s_bVitaDebug )
+			Msg( "[vita] save %s: %.0f ms (previous save wait %.0f, game state %.0f, header and queue %.0f); game state: %s\n", pSaveName,
+				( flEnd - flVitaSaveStart ) * 1000.0, ( flVitaSaveWaited - flVitaSaveStart ) * 1000.0,
+				( flVitaSaveState - flVitaSaveWaited ) * 1000.0, ( flEnd - flVitaSaveState ) * 1000.0, g_szVitaSaveStateLine );
+	}
+#endif
 
 	m_szSaveGameName[ 0 ] = 0;
 	return 1;
@@ -1382,6 +1410,10 @@ CSaveRestoreData *CSaveRestore::SaveGameStateInit( void )
 
 bool CSaveRestore::SaveGameState( bool bTransition, CSaveRestoreData **ppReturnSaveData, bool bOpenContainer, bool bIsAutosaveOrDangerous )
 {
+#ifdef PLATFORM_VITA
+	double flVitaT[6] = { Plat_FloatTime(), 0, 0, 0, 0, 0 };
+#endif
+
 	MDLCACHE_COARSE_LOCK_(g_pMDLCache);
 	SaveMsg( "SaveGameState...\n" );
 	int i;
@@ -1428,6 +1460,9 @@ bool CSaveRestore::SaveGameState( bool bTransition, CSaveRestoreData **ppReturnS
 	{
 		pSaveData->levelInfo.connectionCount = 0;
 	}
+#ifdef PLATFORM_VITA
+	flVitaT[1] = Plat_FloatTime();
+#endif
 	S_ExtraUpdate();
 
 	//---------------------------------
@@ -1436,6 +1471,9 @@ bool CSaveRestore::SaveGameState( bool bTransition, CSaveRestoreData **ppReturnS
 
 	S_ExtraUpdate();
 	serverGameDLL->Save( pSaveData );
+#ifdef PLATFORM_VITA
+	flVitaT[2] = Plat_FloatTime();
+#endif
 	S_ExtraUpdate();
 	
 	sectionsInfo.nBytesData = pSaveData->AccessCurPos() - sections.pData;
@@ -1504,10 +1542,16 @@ bool CSaveRestore::SaveGameState( bool bTransition, CSaveRestoreData **ppReturnS
 	SaveMsg( "Queue AsyncWrite (%s)\n", name );
 	g_AsyncSaveCallQueue.QueueCall( g_pSaveRestoreFileSystem, &ISaveRestoreFileSystem::AsyncWrite, CUtlEnvelope<const char *>(name), pBuffer, nBytesStateFile, true, false, (FSAsyncControl_t *)NULL );
 	pBuffer = NULL;
+#ifdef PLATFORM_VITA
+	flVitaT[3] = Plat_FloatTime();
+#endif
 	
 	//---------------------------------
 	
 	EntityPatchWrite( pSaveData, GetSaveGameMapName( sv.GetMapName() ), true );
+#ifdef PLATFORM_VITA
+	flVitaT[4] = Plat_FloatTime();
+#endif
 	if ( !ppReturnSaveData )
 	{
 		Finish( pSaveData );
@@ -1538,6 +1582,12 @@ bool CSaveRestore::SaveGameState( bool bTransition, CSaveRestoreData **ppReturnS
 	}
 	S_ExtraUpdate();
 
+#ifdef PLATFORM_VITA
+	flVitaT[5] = Plat_FloatTime();
+	V_snprintf( g_szVitaSaveStateLine, sizeof( g_szVitaSaveStateLine ), "presave %.0f ms (transition %d), entities %.0f, headers and compress %.0f, entity patch %.0f, finish %.0f",
+		( flVitaT[1] - flVitaT[0] ) * 1000.0, bTransition, ( flVitaT[2] - flVitaT[1] ) * 1000.0, ( flVitaT[3] - flVitaT[2] ) * 1000.0,
+		( flVitaT[4] - flVitaT[3] ) * 1000.0, ( flVitaT[5] - flVitaT[4] ) * 1000.0 );
+#endif
 	return bSuccess;
 }
 

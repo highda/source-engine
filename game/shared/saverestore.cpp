@@ -6,6 +6,21 @@
 //=============================================================================//
 
 #include "cbase.h"
+#include "tier0/icommandline.h"
+#include "tier1/utldict.h"
+#if defined( PLATFORM_VITA ) && !defined( CLIENT_DLL )
+// -vitadebug save timing, printed on the next server frame (CServerGameDLL::GameFrame):
+// Msg costs milliseconds on the Vita, and the save is being timed
+char g_szVitaSaveLog[2048];
+static void VitaSaveLog( const char *pszFormat, ... )
+{
+	int nLen = V_strlen( g_szVitaSaveLog );
+	va_list args;
+	va_start( args, pszFormat );
+	V_vsnprintf( g_szVitaSaveLog + nLen, sizeof( g_szVitaSaveLog ) - nLen, pszFormat, args );
+	va_end( args );
+}
+#endif
 #include <limits.h>
 #include "isaverestore.h"
 #include "saverestore.h"
@@ -2481,11 +2496,21 @@ void CEntitySaveRestoreBlockHandler::PreSave( CSaveRestoreData *pSaveData )
 void CEntitySaveRestoreBlockHandler::Save( ISave *pSave )
 {
 	CGameSaveRestoreInfo *pSaveData = pSave->GetGameSaveRestoreInfo();
+#if defined( PLATFORM_VITA ) && !defined( CLIENT_DLL )
+	// -vitadebug: where an autosave's entity time goes, per class
+	static const bool s_bVitaDebug = CommandLine()->CheckParm( "-vitadebug" ) != NULL;
+	CUtlDict<float, int> vitaClassMs;
+	CUtlDict<int, int> vitaClassCount;
+	const double flVitaStart = Plat_FloatTime();
+#endif
 	
 	// write entity list that was previously built by SaveInitEntities()
 	for ( int i = 0; i < pSaveData->NumEntities(); i++ )
 	{
 		entitytable_t *pEntInfo = pSaveData->GetEntityInfo( i );
+#if defined( PLATFORM_VITA ) && !defined( CLIENT_DLL )
+		const double flVitaEnt = s_bVitaDebug ? Plat_FloatTime() : 0.0;
+#endif
 		pEntInfo->location = pSave->GetWritePos();
 		pEntInfo->size = 0;
 
@@ -2518,8 +2543,42 @@ void CEntitySaveRestoreBlockHandler::Save( ISave *pSave )
 				pEntInfo->flags |= FENTTABLE_PLAYER;
 			}
 #endif
+#if defined( PLATFORM_VITA ) && !defined( CLIENT_DLL )
+			if ( s_bVitaDebug )
+			{
+				const char *pszClass = pEnt->GetClassname();
+				int k = vitaClassMs.Find( pszClass );
+				if ( k == vitaClassMs.InvalidIndex() )
+				{
+					k = vitaClassMs.Insert( pszClass, 0.0f );
+					vitaClassCount.Insert( pszClass, 0 );
+				}
+				vitaClassMs[k] += (float)( ( Plat_FloatTime() - flVitaEnt ) * 1000.0 );
+				vitaClassCount[ vitaClassCount.Find( pszClass ) ]++;
+			}
+#endif
 		}
 	}
+#if defined( PLATFORM_VITA ) && !defined( CLIENT_DLL )
+	if ( s_bVitaDebug )
+	{
+		// the ten most expensive classes
+		char szLine[1024];
+		int nLen = V_snprintf( szLine, sizeof( szLine ), "[vita] save entities: %.0f ms, %d entities, %d classes; top:", ( Plat_FloatTime() - flVitaStart ) * 1000.0, pSaveData->NumEntities(), vitaClassMs.Count() );
+		for ( int n = 0; n < 10; n++ )
+		{
+			int best = -1;
+			for ( int k = vitaClassMs.First(); k != vitaClassMs.InvalidIndex(); k = vitaClassMs.Next( k ) )
+				if ( vitaClassMs[k] >= 0.0f && ( best < 0 || vitaClassMs[k] > vitaClassMs[best] ) )
+					best = k;
+			if ( best < 0 )
+				break;
+			nLen += V_snprintf( szLine + nLen, sizeof( szLine ) - nLen, " %s %.1f (%d)", vitaClassMs.GetElementName( best ), vitaClassMs[best], vitaClassCount[ vitaClassCount.Find( vitaClassMs.GetElementName( best ) ) ] );
+			vitaClassMs[best] = -1.0f;
+		}
+		VitaSaveLog( "%s\n", szLine );
+	}
+#endif
 }
 
 //---------------------------------
@@ -3139,7 +3198,16 @@ public:
 		for ( int i = 0; i < m_Handlers.Count(); i++ )
 		{
 			m_BlockHeaders[i].locBody = pSave->GetWritePos() - base;
+#if defined( PLATFORM_VITA ) && !defined( CLIENT_DLL )
+			const double flVitaBlock = Plat_FloatTime();
+#endif
 			m_Handlers[i]->Save( pSave );
+#if defined( PLATFORM_VITA ) && !defined( CLIENT_DLL )
+			// -vitadebug: the save time of each block (entities, AI, physics...)
+			static const bool s_bVitaDebug = CommandLine()->CheckParm( "-vitadebug" ) != NULL;
+			if ( s_bVitaDebug )
+				VitaSaveLog( "[vita] save block %s: %.1f ms, %d bytes\n", m_Handlers[i]->GetBlockName(), ( Plat_FloatTime() - flVitaBlock ) * 1000.0, pSave->GetWritePos() - base - m_BlockHeaders[i].locBody );
+#endif
 		}
 		m_SizeBodies = pSave->GetWritePos() - base;
 	}

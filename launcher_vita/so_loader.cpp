@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include <psp2/io/fcntl.h>
+#include <psp2/io/dirent.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/modulemgr.h>
 #include <psp2/vshbridge.h>
@@ -858,7 +859,7 @@ extern "C" void so_log_backtrace( const char *tag )
 
 // Load-time / performance counters (common/vita/vita_perf.h): calls, time
 // and an amount (bytes) per counter, added from any thread
-#define SO_PERF_COUNTERS 32
+#define SO_PERF_COUNTERS 48
 static uint64_t s_PerfCalls[SO_PERF_COUNTERS];
 static uint64_t s_PerfTime[SO_PERF_COUNTERS];
 static uint64_t s_PerfAmount[SO_PERF_COUNTERS];
@@ -871,9 +872,37 @@ extern "C" uint64_t so_perf_now( void )
 // Count only, no clock read: for per-draw/per-call events (draws, uniform
 // uploads, traces), where two kernel time reads per call cost more than the
 // timing told us
+// The draw-state counters (VITA_PERF_PROGRAM_SWITCH and up) and the frame
+// time histogram are kept only with -vitadebug (so_perf_set_detail)
+#define SO_PERF_FIRST_DETAIL 31
+static bool s_bPerfDetail;
+extern "C" void so_perf_set_detail( bool bDetail )
+{
+	s_bPerfDetail = bDetail;
+}
+
+// Frame times between swaps, by bucket: up to 17, 33, 50 and 100 ms, and
+// longer (main.cpp, with -vitadebug), and the longest
+static const unsigned s_FrameBucketMs[] = { 17, 33, 50, 100 };
+static unsigned s_FrameBuckets[5];
+static unsigned s_nWorstFrameUs;
+extern "C" void so_frame_time_note( uint64_t us )
+{
+	if ( !s_bPerfDetail )
+		return;
+	int i = 0;
+	while ( i < 4 && us > s_FrameBucketMs[i] * 1000ull )
+		i++;
+	s_FrameBuckets[i]++;
+	if ( us > s_nWorstFrameUs )
+		s_nWorstFrameUs = (unsigned)us;
+}
+
 extern "C" void so_perf_count( int counter, uint64_t amount )
 {
 	if ( counter < 0 || counter >= SO_PERF_COUNTERS )
+		return;
+	if ( counter >= SO_PERF_FIRST_DETAIL && !s_bPerfDetail )
 		return;
 	__atomic_add_fetch( &s_PerfCalls[counter], 1, __ATOMIC_RELAXED );
 	__atomic_add_fetch( &s_PerfAmount[counter], amount, __ATOMIC_RELAXED );
@@ -989,6 +1018,19 @@ extern "C" void so_vram_watch_swap( void )
 // precache (where Source creates the shaders) and the player getting
 // control. Each line gives the shader compiles since the previous one, so
 // a cold shader cache's cost shows up per step. Main thread only
+// Set at "in control": the next frames still finish the load
+// (SIGNONSTATE_FULL: lightmap rebuild, static prop lighting; the loading
+// screen's own swap comes first, then the level's first frame with the
+// last texture uploads), so main.cpp logs them as the end of the load, not
+// as in-game frames
+static int s_nLoadEndSwaps;
+extern "C" bool so_load_end_take( void )
+{
+	if ( s_nLoadEndSwaps <= 0 )
+		return false;
+	s_nLoadEndSwaps--;
+	return true;
+}
 static void ShaderRecordMap( const char *pszMap );
 
 extern "C" void so_load_mark( const char *what )
@@ -1010,6 +1052,8 @@ extern "C" void so_load_mark( const char *what )
 	so_shader_compiles( &calls, &time );
 	const uint64_t now = sceKernelGetProcessTimeWide();
 	const uint64_t dt = time - s_nLastTime, span = now - s_nLastAt;
+	if ( !strcmp( what, "in control" ) )
+		s_nLoadEndSwaps = 3;
 	so_trace( "mark %s @%u.%01u s (%u.%01u s after %s): shader compiles +%u (%u.%01u s); %u in all (%u.%01u s)",
 		what, (unsigned)( now / 1000000 ), (unsigned)( now / 100000 % 10 ),
 		(unsigned)( span / 1000000 ), (unsigned)( span / 100000 % 10 ), s_szLast,
@@ -1511,6 +1555,93 @@ extern "C" void so_thread_register( const char *name )
 	if ( sceKernelGetThreadInfo( uid, &info ) >= 0 )
 		so_trace( "thread %s: priority 0x%x, cpu affinity 0x%08x, core %d", name,
 			(unsigned)info.currentPriority, (unsigned)info.currentCpuAffinityMask, (int)info.currentCpuId );
+}
+
+extern "C" const char *so_thread_current_name( void )
+{
+	SceUID uid = sceKernelGetThreadId();
+	int nThreads = __atomic_load_n( &s_nThreads, __ATOMIC_RELAXED );
+	for ( int i = 0; i < nThreads && i < SO_THREADS; i++ )
+		if ( __atomic_load_n( &s_Threads[i].uid, __ATOMIC_ACQUIRE ) == uid )
+			return s_Threads[i].name;
+	return "other";
+}
+
+// A device read over 20 ms, with what and who: tells a slow card from a
+// sound, model or scene file read on the engine thread (the stalls during
+// speech were 8-16 reads of 50-90 ms each with no file opens)
+extern "C" void so_io_slow( const char *name, unsigned bytes, uint64_t offset, unsigned us )
+{
+	so_trace( "[vita] slow read %u ms: %s %u KB at %u KB, %s thread", us / 1000, name,
+		( bytes + 1023 ) / 1024, (unsigned)( offset / 1024 ), so_thread_current_name() );
+}
+
+// Raw card throughput: sequential 32 KB, 256 KB and 1 MB reads over the first
+// 4 MB of the largest VPK in dir, then 64 random 32 KB reads across it. The
+// game's reads (~20 KB average, ~5.5 MB/s over a load) compare against this
+extern "C" void so_sd_benchmark( const char *dir )
+{
+	char path[256], best[256] = "";
+	SceOff bestSize = 0;
+	SceUID d = sceIoDopen( dir );
+	if ( d < 0 )
+		return;
+	SceIoDirent ent;
+	while ( sceIoDread( d, &ent ) > 0 )
+	{
+		size_t n = strlen( ent.d_name );
+		if ( n > 4 && !strcmp( ent.d_name + n - 4, ".vpk" ) && ent.d_stat.st_size > bestSize )
+		{
+			bestSize = ent.d_stat.st_size;
+			snprintf( best, sizeof( best ), "%s/%s", dir, ent.d_name );
+		}
+	}
+	sceIoDclose( d );
+	if ( !best[0] || bestSize < 8 * 1024 * 1024 )
+		return;
+	snprintf( path, sizeof( path ), "%s", best );
+	SceUID fd = sceIoOpen( path, SCE_O_RDONLY, 0 );
+	if ( fd < 0 )
+		return;
+	const unsigned nTotal = 4 * 1024 * 1024;
+	unsigned char *buf = (unsigned char *)memalign( 64, 1024 * 1024 );
+	if ( !buf )
+	{
+		sceIoClose( fd );
+		return;
+	}
+	static const unsigned s_Blocks[] = { 32 * 1024, 256 * 1024, 1024 * 1024 };
+	char line[256];
+	int len = snprintf( line, sizeof( line ), "[vita] card read %s:", strrchr( path, '/' ) + 1 );
+	for ( unsigned b = 0; b < sizeof( s_Blocks ) / sizeof( s_Blocks[0] ); b++ )
+	{
+		// a different 4 MB window per block size, so no read repeats one
+		SceOff base = (SceOff)nTotal * ( b + 1 );
+		uint64_t t0 = sceKernelGetProcessTimeWide();
+		for ( unsigned off = 0; off < nTotal; off += s_Blocks[b] )
+			if ( sceIoPread( fd, buf, s_Blocks[b], base + off ) <= 0 )
+				break;
+		uint64_t us = sceKernelGetProcessTimeWide() - t0;
+		if ( us )
+			len += snprintf( line + len, sizeof( line ) - len, " %u KB blocks %u.%u MB/s;", s_Blocks[b] / 1024,
+				(unsigned)( (uint64_t)nTotal * 10 / us / 10 ), (unsigned)( (uint64_t)nTotal * 10 / us % 10 ) );
+	}
+	{
+		uint32_t seed = 12345;
+		uint64_t t0 = sceKernelGetProcessTimeWide();
+		for ( int i = 0; i < 64; i++ )
+		{
+			seed = seed * 1103515245 + 12345;
+			SceOff off = (SceOff)( ( seed >> 8 ) % (uint32_t)( bestSize / 32768 - 1 ) ) * 32768;
+			if ( sceIoPread( fd, buf, 32 * 1024, off ) <= 0 )
+				break;
+		}
+		uint64_t us = sceKernelGetProcessTimeWide() - t0;
+		len += snprintf( line + len, sizeof( line ) - len, " random 32 KB %u.%u ms each", (unsigned)( us / 64 / 1000 ), (unsigned)( us / 64 / 100 % 10 ) );
+	}
+	free( buf );
+	sceIoClose( fd );
+	so_trace( "%s", line );
 }
 
 static void ThreadsLog( unsigned nFrames )
@@ -2107,6 +2238,27 @@ extern "C" void so_perf_log( void )
 			nTraces, nDraws, nWorldDraws, nModels, nStaticProps,
 			nParticles, nSystems, nFireParticles, nFireSystems, nParticleSim / 10, nParticleSim % 10,
 			nVgui / 10, nVgui % 10, nVguiChars );
+		if ( s_bPerfDetail )
+		{
+			// what the draws cost on the GL side (VITA_PERF_PROGRAM_SWITCH ..
+			// _BUFFER_UPLOAD), per frame, and the frame times since the last line
+			static uint64_t s_LastDetailCalls[4], s_LastDetailAmount[4];
+			unsigned nCalls[4], nAmount[4];
+			for ( int i = 0; i < 4; i++ )
+			{
+				const int c = SO_PERF_FIRST_DETAIL + i;
+				nCalls[i] = (unsigned)( ( calls[c] - s_LastDetailCalls[i] ) / nFrames );
+				nAmount[i] = (unsigned)( ( amount[c] - s_LastDetailAmount[i] ) / nFrames );
+				s_LastDetailCalls[i] = calls[c];
+				s_LastDetailAmount[i] = amount[c];
+			}
+			so_trace( "draw state per frame: program switches %u, texture binds %u, uniform uploads %u (%u vec4), buffer uploads %u (%u KB); "
+				"frame times: <=17 ms %u, <=33 ms %u, <=50 ms %u, <=100 ms %u, longer %u, longest %u ms",
+				nCalls[0], nCalls[1], nCalls[2], nAmount[2], nCalls[3], nAmount[3] / 1024,
+				s_FrameBuckets[0], s_FrameBuckets[1], s_FrameBuckets[2], s_FrameBuckets[3], s_FrameBuckets[4], s_nWorstFrameUs / 1000 );
+			memset( s_FrameBuckets, 0, sizeof( s_FrameBuckets ) );
+			s_nWorstFrameUs = 0;
+		}
 		ThreadsLog( (unsigned)nFrames );
 	}
 }

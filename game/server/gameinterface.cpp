@@ -1255,6 +1255,16 @@ struct CVitaSlowTick
 
 void CServerGameDLL::GameFrame( bool simulating )
 {
+#ifdef PLATFORM_VITA
+	// -vitadebug: the last save's timing lines (game/shared/saverestore.cpp)
+	extern char g_szVitaSaveLog[2048];
+	if ( g_szVitaSaveLog[0] )
+	{
+		Msg( "%s", g_szVitaSaveLog );
+		g_szVitaSaveLog[0] = 0;
+	}
+#endif
+
 	VPROF( "CServerGameDLL::GameFrame" );
 	VITA_PERF_SCOPE( VITA_PERF_SV_GAMEFRAME );
 #ifdef PLATFORM_VITA

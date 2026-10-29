@@ -17,6 +17,7 @@
 #include "mapentities.h"
 #include "IEffects.h"
 #include "props.h"
+#include "vita_perf.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -800,7 +801,11 @@ void CTemplateNPCMaker::MakeNPC( void )
 
 	CAI_BaseNPC	*pent = NULL;
 	CBaseEntity *pEntity = NULL;
-	MapEntity_ParseEntity( pEntity, STRING(m_iszTemplateData), NULL );
+	{
+		// vita_profile: where a template NPC's 20-27 ms spawn goes
+		VITA_SECTION_SCOPE( "sv npcmaker parse" );
+		MapEntity_ParseEntity( pEntity, STRING(m_iszTemplateData), NULL );
+	}
 	if ( pEntity != NULL )
 	{
 		pent = (CAI_BaseNPC *)pEntity;
@@ -811,7 +816,7 @@ void CTemplateNPCMaker::MakeNPC( void )
 		Warning("NULL Ent in NPCMaker!\n" );
 		return;
 	}
-	
+
 	if ( pDestination )
 	{
 		pent->SetAbsOrigin( pDestination->GetAbsOrigin() );
@@ -851,9 +856,15 @@ void CTemplateNPCMaker::MakeNPC( void )
 
 	ChildPreSpawn( pent );
 
-	DispatchSpawn( pent );
+	{
+		VITA_SECTION_SCOPE( "sv npcmaker spawn" );
+		DispatchSpawn( pent );
+	}
 	pent->SetOwnerEntity( this );
-	DispatchActivate( pent );
+	{
+		VITA_SECTION_SCOPE( "sv npcmaker activate" );
+		DispatchActivate( pent );
+	}
 
 	ChildPostSpawn( pent );
 

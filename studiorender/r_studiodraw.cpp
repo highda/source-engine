@@ -24,6 +24,9 @@
 #define PROFILE_STUDIO
 
 // memdbgon must be the last include file in a .cpp file!!!
+#ifdef PLATFORM_VITA
+#include "vita_perf.h"
+#endif
 #include "tier0/memdbgon.h"
 
 typedef void (*SoftwareProcessMeshFunc_t)( const mstudio_meshvertexdata_t *, matrix3x4_t *pPoseToWorld,
@@ -428,8 +431,11 @@ int CStudioRender::R_StudioRenderFinal( IMatRenderContext *pRenderContext,
 
 		// NOTE: This has to run here because it effects flex targets,
 		// so therefore it must happen prior to GenerateMorphAccumulator.
-		ComputeEyelidStateFACS( m_pSubModel );
-		GenerateMorphAccumulator( m_pSubModel );
+		{
+			VITA_SECTION_SCOPE( "sr eyes morph" );
+			ComputeEyelidStateFACS( m_pSubModel );
+			GenerateMorphAccumulator( m_pSubModel );
+		}
 
 		// Set up SW flex
 		m_VertexCache.SetBodyPart( i );
@@ -2957,7 +2963,11 @@ int CStudioRender::R_StudioDrawPoints( IMatRenderContext *pRenderContext, int sk
 		StudioModelLighting_t lighting = LIGHTING_HARDWARE;
 		int materialFlags = pMaterialFlags[pskinref[pmesh->material]];
 
-		IMaterial* pMaterial = R_StudioSetupSkinAndLighting( pRenderContext, pskinref[ pmesh->material ], ppMaterials, materialFlags, pClientEntity, pColorMeshes, lighting );
+		IMaterial* pMaterial;
+		{
+			VITA_SECTION_SCOPE( "sr skin lighting" );
+			pMaterial = R_StudioSetupSkinAndLighting( pRenderContext, pskinref[ pmesh->material ], ppMaterials, materialFlags, pClientEntity, pColorMeshes, lighting );
+		}
 		if ( !pMaterial )
 			continue;
 
@@ -2973,11 +2983,17 @@ int CStudioRender::R_StudioDrawPoints( IMatRenderContext *pRenderContext, int sk
 		{
 		case 1:	
 			// eyeballs
+			{
+			VITA_SECTION_SCOPE( "sr eyeball draw" );
 			numTrianglesRendered += R_StudioDrawEyeball( pRenderContext, pmesh, pMeshData, lighting, pMaterial, lod );
+			}
 			break;
 
 		default:
+			{
+			VITA_SECTION_SCOPE( "sr mesh draw" );
 			numTrianglesRendered += R_StudioDrawMesh( pRenderContext, pmesh, pMeshData, lighting, pMaterial, pColorMeshes, lod );
+			}
 			break;
 		}
 	}

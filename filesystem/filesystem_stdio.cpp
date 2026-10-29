@@ -295,10 +295,18 @@ public:
 private:
 	enum { BUF_SIZE = 32 * 1024 };
 
-	CVitaReadOnlyFile( SceUID fd, int64 size ) : m_fd( fd ), m_Size( size ), m_Pos( 0 ), m_pBuf( NULL ), m_BufPos( 0 ), m_BufLen( 0 ) {}
+	CVitaReadOnlyFile( SceUID fd, int64 size, const char *pszName ) : m_fd( fd ), m_Size( size ), m_Pos( 0 ), m_pBuf( NULL ), m_BufPos( 0 ), m_BufLen( 0 )
+	{
+		const char *pszBase = strrchr( pszName, '/' );
+		snprintf( m_szName, sizeof( m_szName ), "%s", pszBase ? pszBase + 1 : pszName );
+	}
 	size_t ReadLocked( byte *pDest, size_t size );
 	bool FillBuffer();
+	// the device read, timed: over 20 ms it's logged with the file, size,
+	// offset and thread (so_io_slow)
+	int Pread( void *pDest, size_t size, int64 pos );
 
+	char m_szName[40];
 	SceUID m_fd;
 	int64 m_Size;
 	int64 m_Pos;
@@ -324,7 +332,17 @@ CVitaReadOnlyFile *CVitaReadOnlyFile::FS_fopen( const char *filename, int64 *siz
 	}
 	if ( size )
 		*size = nSize;
-	return new CVitaReadOnlyFile( fd, nSize );
+	return new CVitaReadOnlyFile( fd, nSize, filename );
+}
+
+int CVitaReadOnlyFile::Pread( void *pDest, size_t size, int64 pos )
+{
+	uint64_t nStart = so_perf_now();
+	int n = sceIoPread( m_fd, pDest, size, pos );
+	uint64_t nTook = so_perf_now() - nStart;
+	if ( nTook > 20000 )
+		so_io_slow( m_szName, (unsigned)size, (uint64_t)pos, (unsigned)nTook );
+	return n;
 }
 
 void CVitaReadOnlyFile::FS_fseek( int64 pos, int seekType )
@@ -348,7 +366,7 @@ bool CVitaReadOnlyFile::FillBuffer()
 		if ( !m_pBuf )
 			return false;
 	}
-	int n = sceIoPread( m_fd, m_pBuf, BUF_SIZE, m_Pos );
+	int n = Pread( m_pBuf, BUF_SIZE, m_Pos );
 	m_BufPos = m_Pos;
 	m_BufLen = ( n > 0 ) ? n : 0;
 	return m_BufLen > 0;
@@ -374,7 +392,7 @@ size_t CVitaReadOnlyFile::ReadLocked( byte *pDest, size_t size )
 		if ( nLeft >= BUF_SIZE / 2 )
 		{
 			// large: straight into the caller's memory
-			int n = sceIoPread( m_fd, pDest + nDone, nLeft, m_Pos );
+			int n = Pread( pDest + nDone, nLeft, m_Pos );
 			if ( n <= 0 )
 				break;
 			nDone += n;

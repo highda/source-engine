@@ -377,13 +377,16 @@ extern "C" void __wrap_vglSwapBuffers( unsigned char has_commondialog )
 		char szFiles[192];
 		so_file_notes_take( szFiles, sizeof( szFiles ) );
 		const SceUInt64 nFrameUs = now - s_nPrevSwap;
+		const bool bLoadEnd = so_load_end_take();
+		if ( s_nPrevSwap && !so_menus_visible() && !bLoadEnd )
+			so_frame_time_note( nFrameUs );
 		if ( s_nPrevSwap && !so_menus_visible() && s_nStallLines < 100 &&
-			( ( d[C_COMPILE][0] && nFrameUs > 100000 ) || nFrameUs > 500000 ) )
+			( ( d[C_COMPILE][0] && nFrameUs > 100000 ) || nFrameUs > 150000 ) )
 		{
 			s_nStallLines++;
-			so_trace( "in-game frame %u ms: shader compiles %u (%u ms), texture uploads %u (%u ms), file opens %u + reads %u (%u ms)%s%s; "
+			so_trace( "%s %u ms: shader compiles %u (%u ms), texture uploads %u (%u ms), file opens %u + reads %u (%u ms)%s%s; "
 				"server %u ms (physics %u, entity think %u), client %u, render %u (waiting for the render thread %u), sound %u",
-				(unsigned)( nFrameUs / 1000 ),
+				bLoadEnd ? "end of load (lightmaps, static prop lighting)" : "in-game frame", (unsigned)( nFrameUs / 1000 ),
 				(unsigned)d[C_COMPILE][0], (unsigned)d[C_COMPILE][1], (unsigned)d[C_TEX][0], (unsigned)d[C_TEX][1],
 				(unsigned)d[C_OPEN][0], (unsigned)d[C_READ][0], (unsigned)( d[C_OPEN][1] + d[C_READ][1] ),
 				szFiles[0] ? ": " : "", szFiles,
@@ -1013,6 +1016,9 @@ int main( int argc, char **argv )
 	}
 #endif
 	so_trace( "detailed logs %s", s_bVitaDebug ? "on (-vitadebug)" : "off (add -vitadebug to commandline.txt for them)" );
+	so_perf_set_detail( s_bVitaDebug );
+	if ( s_bVitaDebug )
+		so_sd_benchmark( VITA_BASE_DIR "/" VITA_GAME_DIR );
 	// The shader record, for the prepare-shaders lists: testing builds, or
 	// -vita_record_shaders. Appends across sessions; a header per session
 	bool bRecordShaders = false;

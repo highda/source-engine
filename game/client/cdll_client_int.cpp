@@ -2121,6 +2121,8 @@ void OnRenderStart()
 	// Interpolate server entities and move aiments.
 	{
 		PREDICTION_TRACKVALUECHANGESCOPE( "interpolation" );
+		// Vita profile: FRAME_RENDER_START was 3.5 ms a frame on the engine thread
+		VITA_SECTION_SCOPE( "cl interpolate" );
 		C_BaseEntity::InterpolateServerEntities();
 	}
 
@@ -2149,12 +2151,18 @@ void OnRenderStart()
 	// This will place the player + the view models + all parent
 	// entities	at the correct abs position so that their attachment points
 	// are at the correct location
-	view->OnRenderStart();
+	{
+		VITA_SECTION_SCOPE( "cl view renderstart" );
+		view->OnRenderStart();
+	}
 
 	RopeManager()->OnRenderStart();
 	
 	// This will place all entities in the correct position in world space and in the KD-tree
-	C_BaseAnimating::UpdateClientSideAnimations();
+	{
+		VITA_SECTION_SCOPE( "cl clientside anims" );
+		C_BaseAnimating::UpdateClientSideAnimations();
+	}
 
 	partition->SuppressLists( PARTITION_ALL_CLIENT_EDICTS, false );
 
@@ -2172,13 +2180,23 @@ void OnRenderStart()
 	g_pColorCorrectionMgr->ResetColorCorrectionWeights();
 
 	// Simulate all the entities.
-	SimulateEntities();
-	PhysicsSimulate();
+	{
+		VITA_SECTION_SCOPE( "cl simulate entities" );
+		SimulateEntities();
+	}
+	{
+		VITA_SECTION_SCOPE( "cl physics sim" );
+		PhysicsSimulate();
+	}
 
-	C_BaseAnimating::ThreadedBoneSetup();
+	{
+		VITA_SECTION_SCOPE( "cl bone setup" );
+		C_BaseAnimating::ThreadedBoneSetup();
+	}
 
 	{
 		VPROF_("Client TempEnts", 0, VPROF_BUDGETGROUP_CLIENT_SIM, false, BUDGETFLAG_CLIENT);
+		VITA_SECTION_SCOPE( "cl tempents" );
 		// This creates things like temp entities.
 		engine->FireEvents();
 

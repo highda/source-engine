@@ -23,6 +23,9 @@
 #include "tier2/tier2.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
+#ifdef PLATFORM_VITA
+#include "vita_perf.h"
+#endif
 #include "tier0/memdbgon.h"
 
 //-----------------------------------------------------------------------------
@@ -475,11 +478,19 @@ void CStudioRender::DrawModel( const DrawModelInfo_t& info, const StudioRenderCo
 	m_pStudioMeshes = info.m_pHardwareData->m_pLODs[info.m_Lod].m_pMeshData;
 
 	// Bone to world must be set before calling drawmodel; it uses that here
-	ComputePoseToWorld( m_PoseToWorld, m_pStudioHdr, boneMask, m_pRC->m_ViewOrigin, pBoneToWorld );
+	{
+		// Vita profile: the queued DrawModel was 255 ms/s on the render
+		// thread (~0.4 ms a model), the largest item outside the draws
+		VITA_SECTION_SCOPE( "sr pose to world" );
+		ComputePoseToWorld( m_PoseToWorld, m_pStudioHdr, boneMask, m_pRC->m_ViewOrigin, pBoneToWorld );
+	}
 
-	R_StudioRenderModel( pRenderContext, info.m_Skin, info.m_Body, info.m_HitboxSet, info.m_pClientEntity,
-		info.m_pHardwareData->m_pLODs[info.m_Lod].ppMaterials, 
-		info.m_pHardwareData->m_pLODs[info.m_Lod].pMaterialFlags, flags, boneMask, info.m_Lod, info.m_pColorMeshes);
+	{
+		VITA_SECTION_SCOPE( "sr render model" );
+		R_StudioRenderModel( pRenderContext, info.m_Skin, info.m_Body, info.m_HitboxSet, info.m_pClientEntity,
+			info.m_pHardwareData->m_pLODs[info.m_Lod].ppMaterials, 
+			info.m_pHardwareData->m_pLODs[info.m_Lod].pMaterialFlags, flags, boneMask, info.m_Lod, info.m_pColorMeshes);
+	}
 
 	// Draw all the decals on this model
 	// If the model is not in memory, this code may not function correctly
@@ -488,6 +499,7 @@ void CStudioRender::DrawModel( const DrawModelInfo_t& info, const StudioRenderCo
 	// Also, skip if we're rendering to the shadow depth map
 	if ( ( m_pStudioMeshes != 0 ) && !( flags & ( STUDIORENDER_SHADOWDEPTHTEXTURE | STUDIORENDER_SSAODEPTHTEXTURE )) )
 	{
+		VITA_SECTION_SCOPE( "sr decals shadows" );
 		if ((flags & STUDIORENDER_DRAW_GROUP_MASK) != STUDIORENDER_DRAW_TRANSLUCENT_ONLY)
 		{
 			DrawDecal( info, info.m_Lod, info.m_Body );

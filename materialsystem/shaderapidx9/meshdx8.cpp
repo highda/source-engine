@@ -41,6 +41,9 @@
 #include "shaderdevicedx8.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
+#ifdef PLATFORM_VITA
+#include "vita_perf.h"
+#endif
 #include "tier0/memdbgon.h"
 
 //-----------------------------------------------------------------------------
@@ -3430,6 +3433,7 @@ void CMeshDX8::RenderPass()
 {
 	LOCK_SHADERAPI();
 	VPROF( "CMeshDX8::RenderPass" );
+	VITA_SECTION_SCOPE( "sa render pass" );
 
 	HandleLateCreation();
 

@@ -3103,6 +3103,23 @@ void _Host_RunFrame_Render()
 	if ( s_bVitaWasLoading && !bVitaLoading && CommandLine()->CheckParm( "-vitadebug" ) )
 		Cbuf_AddText( "vita_texture_report\n" );	// texture memory now and at sharper settings
 	s_bVitaWasLoading = bVitaLoading;
+	// every 10 s in game with -vitadebug: the data cache (model vertex data
+	// and animation blocks). Below its limit nothing is evicted; at it, an
+	// NPC's new animation re-reads its .ani block on the server thread
+	// (police_animations.ani in 30 KB pieces at the plaza, once 1 s)
+	if ( !bVitaLoading && CommandLine()->CheckParm( "-vitadebug" ) )
+	{
+		static double s_flVitaNextCacheLog = 0;
+		if ( Plat_FloatTime() >= s_flVitaNextCacheLog )
+		{
+			s_flVitaNextCacheLog = Plat_FloatTime() + 10.0;
+			DataCacheStatus_t status;
+			DataCacheLimits_t limits;
+			g_pDataCache->GetStatus( &status, &limits );
+			Msg( "[vita] datacache: %u of %u MB, %u items (%u locked), finds %u, hits %u\n",
+				status.nBytes >> 20, limits.nMaxBytes >> 20, status.nItems, status.nItemsLocked, status.nFindRequests, status.nFindHits );
+		}
+	}
 #endif
 #ifndef SWDS
 	VPROF( "_Host_RunFrame_Render" );

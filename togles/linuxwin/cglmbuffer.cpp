@@ -27,6 +27,7 @@
 //===============================================================================
 
 #include "togles/rendermechanism.h"
+#include "vita_perf.h"
 
 // memdbgon -must- be the last include file in a .cpp file.
 #include "tier0/memdbgon.h"
@@ -416,6 +417,7 @@ void glBufferSubDataMaxSize( GLenum target, GLintptr offset, GLsizeiptr size, co
 	if ( g_bNullD3DDevice ) return;
 #endif
 
+	VITA_PERF_COUNT( VITA_PERF_BUFFER_UPLOAD, size );
 	uint nBytesLeft = size;
 	uint nOfs = 0;
 	while ( nBytesLeft )
@@ -649,6 +651,7 @@ void CGLMBuffer::FlushRange( uint offset, uint size )
 
 void CGLMBuffer::Lock( GLMBuffLockParams *pParams, char **pAddressOut )
 {
+	VITA_SECTION_SCOPE( "gl buffer lock" );
 #if GL_TELEMETRY_GPU_ZONES
 	CScopedGLMPIXEvent glmPIXEvent( "CGLMBuffer::Lock" );
 	g_TelemetryGPUStats.m_nTotalBufferLocksAndUnlocks++;
@@ -912,6 +915,7 @@ void CGLMBuffer::Lock( GLMBuffLockParams *pParams, char **pAddressOut )
 
 void CGLMBuffer::Unlock( int nActualSize, const void *pActualData )
 {
+	VITA_SECTION_SCOPE( "gl buffer unlock" );
 #if GL_TELEMETRY_GPU_ZONES
 	CScopedGLMPIXEvent glmPIXEvent( "CGLMBuffer::Unlock" );
 	g_TelemetryGPUStats.m_nTotalBufferLocksAndUnlocks++;

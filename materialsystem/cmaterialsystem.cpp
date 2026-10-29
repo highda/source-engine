@@ -3835,6 +3835,8 @@ void CMaterialSystem::EndFrame( void )
 			{
 				SafeRelease( m_pActiveAsyncJob );
 				m_nVitaAsyncSkips = 0;
+				// Vita profile: texture manager update between frames
+				VITA_SECTION_SCOPE( "ms async complete" );
 				OnRenderingAsyncComplete();
 			}
 			else
@@ -3885,7 +3887,10 @@ void CMaterialSystem::EndFrame( void )
 			CMatQueuedRenderContext *pPrevContext = &m_QueuedRenderContexts[m_iCurQueuedContext];
 
 			m_iCurQueuedContext = ( ( m_iCurQueuedContext + 1 ) % nContexts );
-			m_QueuedRenderContexts[m_iCurQueuedContext].BeginQueue( pPrevContext );
+			{
+				VITA_SECTION_SCOPE( "ms begin queue" );
+				m_QueuedRenderContexts[m_iCurQueuedContext].BeginQueue( pPrevContext );
+			}
 			m_pRenderContext.Set( &m_QueuedRenderContexts[m_iCurQueuedContext] );
 
 			m_pActiveAsyncJob = new CFunctorJob( CreateFunctor( this, &CMaterialSystem::ThreadExecuteQueuedContext, pPrevContext ), "ThreadExecuteQueuedContext" );

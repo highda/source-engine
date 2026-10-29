@@ -45,6 +45,12 @@ enum
 	VITA_PERF_FIRE_PARTICLES,	// the fire ones among them (env_fire*, burning*)
 	VITA_PERF_VGUI,				// engine VGUI paint, HUD and menus (engine/vgui_baseui_interface.cpp)
 	VITA_PERF_VGUI_CHARS,		// characters drawn by the VGUI surface (vguimatsurface; counted, amount = chars)
+	// What makes a draw cost on the GL side (ToGLES draw flush; counted, and
+	// only with -vitadebug: see so_perf_count)
+	VITA_PERF_PROGRAM_SWITCH,	// shader pair changes (glUseProgram)
+	VITA_PERF_TEX_BIND,			// texture binds to a texture unit
+	VITA_PERF_UNIFORM_UPLOAD,	// glUniform4fv calls (amount = vec4s)
+	VITA_PERF_BUFFER_UPLOAD,	// vertex/index data uploads (glBufferSubData; amount = bytes)
 	VITA_PERF_COUNT
 };
 
@@ -54,6 +60,9 @@ extern "C" void so_perf_count( int counter, uint64_t amount );	// counted, no cl
 // Logs the calling thread's CPU time, core and preemptions every 10 s (once
 // per thread; name must be a literal)
 extern "C" void so_thread_register( const char *name );
+// A device read over 20 ms (filesystem/filesystem_stdio.cpp): logged with the
+// file, size, offset and the calling thread's registered name
+extern "C" void so_io_slow( const char *name, unsigned bytes, uint64_t offset, unsigned us );
 
 struct CVitaPerfScope
 {
@@ -99,7 +108,9 @@ struct CVitaProfileScope
 };
 #define VITA_PERF_AMOUNT( n ) ( _vitaPerfScope.m_nAmount = (n) )
 #define VITA_PROFILE_SCOPE( name ) CVitaProfileScope _vitaProfileScope( name )
+#define VITA_PERF_COUNT( counter, amount ) so_perf_count( counter, amount )
 #else
+#define VITA_PERF_COUNT( counter, amount )
 #define VITA_PROFILE_SCOPE( name )
 #define VITA_SECTION_SCOPE( name )
 #define VITA_PERF_SCOPE( counter )

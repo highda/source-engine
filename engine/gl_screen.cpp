@@ -33,6 +33,9 @@
 #include "tier0/vprof.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
+#ifdef PLATFORM_VITA
+#include "vita_perf.h"
+#endif
 #include "tier0/memdbgon.h"
 
 // In other C files.
@@ -252,19 +255,31 @@ void SCR_UpdateScreen( void )
 		demoplayer->InterpolateViewpoint();
 	}
 
-	materials->BeginFrame( host_frametime );
+	// Vita profile: the engine thread's frame outside the 3D view and the
+	// VGUI paint ("render" minus "3d view" was ~10 ms in quiet scenes)
+	{
+	VITA_SECTION_SCOPE( "en begin frame" );
+	{
+		VITA_SECTION_SCOPE( "en matsys begin" );
+		materials->BeginFrame( host_frametime );
+	}
 	{
 		tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "EngineVGui_Simulate" );
+		VITA_SECTION_SCOPE( "en vgui simulate" );
 		EngineVGui()->Simulate();
 	}
 
-	ClientDLL_FrameStageNotify( FRAME_RENDER_START );
+	{
+		VITA_SECTION_SCOPE( "en render start notify" );
+		ClientDLL_FrameStageNotify( FRAME_RENDER_START );
+	}
 
 	// Simulation meant to occur before any views are rendered
 	// This needs to happen before the client DLL is called because the client DLL depends on 
 	// some of the setup in FRAME_RENDER_START.
 	{
 		tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "FrameBegin" );
+		VITA_SECTION_SCOPE( "en renderer frame begin" );
 	
 		g_EngineRenderer->FrameBegin();
 		toolframework->RenderFrameBegin();
@@ -273,11 +288,15 @@ void SCR_UpdateScreen( void )
 	cl.UpdateAreaBits_BackwardsCompatible();
 	
 	Shader_BeginRendering();
+	}
 				
 	// Draw world, etc.
 	V_RenderView();
 
-	CL_TakeSnapshotAndSwap();	   
+	{
+	VITA_SECTION_SCOPE( "en snapshot swap" );
+	CL_TakeSnapshotAndSwap();
+	}
 	
 #if defined( REPLAY_ENABLED )
 	if ( g_pReplay )
@@ -309,6 +328,7 @@ void SCR_UpdateScreen( void )
 
 	{
 		tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "materials_EndFrame" );
+		VITA_SECTION_SCOPE( "en end frame" );
 
 		materials->EndFrame();
 	}

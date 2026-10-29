@@ -53,6 +53,9 @@ void so_shader_compiles( uint64_t *pCalls, uint64_t *pMicroseconds );	// totals 
 void so_perf_read( int counter, uint64_t *pCalls, uint64_t *pMicroseconds );	// any VITA_PERF_* counter
 void so_file_open_note( const char *path );	// filesystem_stdio: a file opened (long-frame line)
 void so_file_notes_take( char *pszOut, int nOutSize );	// main.cpp: opens since the last call, by type
+void so_perf_set_detail( bool bDetail );	// main.cpp: -vitadebug keeps the draw-state counters and frame times
+void so_frame_time_note( uint64_t us );	// main.cpp: an in-game frame's time (histogram, -vitadebug)
+bool so_load_end_take( void );	// main.cpp: the frame that finishes a load ("in control" was just marked)
 float so_hud_scale( void );	// HUD size: vgui2 Scheme.cpp, client vita_hud_size
 void so_set_hud_scale( float flScale );
 void so_reserve_register( const void *pStack, void *pCaller );	// tier1/memstack.cpp
@@ -92,6 +95,12 @@ void so_perf_add( int counter, uint64_t start_us, uint64_t amount );
 void so_perf_log( void );
 // Adds the calling thread to the threads: line (CPU time, core, preemptions)
 void so_thread_register( const char *name );
+const char *so_thread_current_name( void );	// the calling thread's registered name, or "other"
+// filesystem: a device read that took over 20 ms (file, size, offset, thread)
+void so_io_slow( const char *name, unsigned bytes, uint64_t offset, unsigned us );
+// main.cpp, -vitadebug: raw memory card throughput at launch (sequential and
+// random sceIoPread of the biggest VPK), so load and stall numbers have a floor
+void so_sd_benchmark( const char *dir );
 // Names the calling thread in hang reports (copied)
 void so_thread_name( const char *name );
 // Every second from the main loop: logs what each thread waits on, with its

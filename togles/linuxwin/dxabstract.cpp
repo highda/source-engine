@@ -5388,7 +5388,12 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive( D3DPRIMITIVETYPE Type, INT BaseV
 	{
 		GL_BATCH_PERF_CALL_TIMER;
 								
-		m_ctx->FlushDrawStates( MinVertexIndex, MinVertexIndex + NumVertices - 1, BaseVertexIndex );
+		{
+			// vita_profile: the render thread's time per draw, ToGL's state
+			// flush here and vitaGL's draw (GLMContext::DrawRangeElements)
+			VITA_SECTION_SCOPE( "gl flush states" );
+			m_ctx->FlushDrawStates( MinVertexIndex, MinVertexIndex + NumVertices - 1, BaseVertexIndex );
+		}
 
 		{
 #if !GL_TELEMETRY_ZONES && GL_BATCH_TELEMETRY_ZONES

@@ -1968,7 +1968,10 @@ FORCEINLINE void GLMContext::DrawRangeElements(	GLenum mode, GLuint start, GLuin
 
 	if ( m_pBoundPair )
 	{
-		gGL->glDrawRangeElementsBaseVertex( mode, start, end, count, type, indicesActual, baseVertex );
+		{
+			VITA_SECTION_SCOPE( "gl draw vitaGL" );	// see IDirect3DDevice9::DrawIndexedPrimitive
+			gGL->glDrawRangeElementsBaseVertex( mode, start, end, count, type, indicesActual, baseVertex );
+		}
 #ifdef PLATFORM_VITA
 		VitaRestoreSmokeTex();
 #endif

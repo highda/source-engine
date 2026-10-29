@@ -106,6 +106,10 @@ mat_fullbright 1 doesn't work properly on alpha materials in testroom_standards
 #include "winutils.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
+#ifdef PLATFORM_VITA
+#include "vita_perf.h"
+#endif
+
 #include "tier0/memdbgon.h"
 
 #if defined( OSX )
@@ -3908,10 +3912,20 @@ void CShaderAPIDx8::DrawMesh( CMeshBase *pMesh )
 
 	m_pRenderMesh = pMesh;
 	VertexFormat_t vertexFormat = m_pRenderMesh->GetVertexFormat();
-	SetVertexDecl( vertexFormat, m_pRenderMesh->HasColorMesh(), m_pRenderMesh->HasFlexMesh(), m_pMaterial->IsUsingVertexID() );
-	CommitStateChanges();
+	{
+		// Vita profile: the per-draw CPU on the render thread, split into the
+		// state commit (transforms, lighting, clip planes), the shader's
+		// DrawElements (constants, textures, snapshot) and the pass itself
+		// (CMeshDX8::RenderPass: D3D draw, ToGL flush, vitaGL)
+		VITA_SECTION_SCOPE( "sa commit state" );
+		SetVertexDecl( vertexFormat, m_pRenderMesh->HasColorMesh(), m_pRenderMesh->HasFlexMesh(), m_pMaterial->IsUsingVertexID() );
+		CommitStateChanges();
+	}
 	Assert( m_pRenderMesh && m_pMaterial );
-	m_pMaterial->DrawMesh( CompressionType( vertexFormat ) );
+	{
+		VITA_SECTION_SCOPE( "sa material draw" );
+		m_pMaterial->DrawMesh( CompressionType( vertexFormat ) );
+	}
 	m_pRenderMesh = NULL;
 
 #if defined( PIX_INSTRUMENTATION ) || defined( NVPERFHUD )
