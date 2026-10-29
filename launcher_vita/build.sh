@@ -53,6 +53,35 @@ if [ "${HL2_VITA_DEV:-0}" = 1 ]; then
 fi
 echo "build: $ART_KIND (art $ART)"
 
+# HL2_VITA_TEST=<digit>:<label>: an A/B test build as its own app
+# (SRCV0009<digit>, "<title> <label>") next to the release one; it uses the
+# same game data, saves and settings, but has its own shader cache (copy
+# ux0:data/shader_cache/SRCV00001 to its title ID for a warm start). With
+# VITAGL_DIR for a differently built vitaGL, or one of the switches below
+# HL2_VITA_VGL_MEM=1: vitaGL's shader code in VRAM and its memory pools
+# CPU-cached (VITA_VGL_MEM_TEST in main.cpp), test 1 "VGL" by default
+if [ "${HL2_VITA_VGL_MEM:-0}" = 1 ]; then
+	DEV_CFLAGS="$DEV_CFLAGS -DVITA_VGL_MEM_TEST"
+	HL2_VITA_TEST=${HL2_VITA_TEST:-1:VGL}
+fi
+# HL2_VITA_RES=<w>x<h>: the render size when commandline.txt gives none
+# (640x368 otherwise), e.g. a test build at 480x272 to see how GPU-bound a
+# scene is
+if [ -n "${HL2_VITA_RES:-}" ]; then
+	DEV_CFLAGS="$DEV_CFLAGS -DVITA_DEFAULT_W=${HL2_VITA_RES%x*} -DVITA_DEFAULT_H=${HL2_VITA_RES#*x}"
+fi
+if [ -n "${HL2_VITA_TEST:-}" ]; then
+	TEST_DIGIT=${HL2_VITA_TEST%%:*}
+	TEST_LABEL=${HL2_VITA_TEST#*:}
+	case "$TEST_DIGIT" in [0-9]) ;; *) echo "HL2_VITA_TEST takes <digit>:<label>" >&2; exit 1 ;; esac
+	# vitaGL's shader cache is per title ID: share the release app's
+	DEV_CFLAGS="$DEV_CFLAGS -DVITA_RELEASE_TITLE_ID=\"$TITLE_ID\""
+	TITLE_ID=$(echo "$TITLE_ID" | sed "s/0000[0-9]\$/0009$TEST_DIGIT/")
+	TITLE="$TITLE $TEST_LABEL"
+	NAME=${NAME}_test$TEST_DIGIT
+	echo "test build: $TITLE ($TITLE_ID)"
+fi
+
 mkdir -p "$OUT/bin"
 
 MODULES=$(find "$BUILD" -name '*.so' ! -path "$OUT/*" | sort)

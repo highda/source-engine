@@ -77,6 +77,13 @@ unsigned int sceUserMainThreadStackSize = 512 * 1024;
 // the newlib heap; overruns fall back to normal allocations and are logged
 #define VITA_GL_CIRCULAR_POOL_SIZE ( 9 * 1024 * 1024 )
 extern "C" void vglSetCircularPoolSize( unsigned int size );
+#ifdef VITA_RELEASE_TITLE_ID
+extern "C" void vglSetShaderCachePath( const char *path );
+#endif
+#ifdef VITA_VGL_MEM_TEST
+extern "C" void vglUseVramForUSSE( unsigned char usage );
+extern "C" void vglUseCachedMem( unsigned char use );
+#endif
 
 typedef int ( *LauncherMain_t )( int argc, char **argv );
 
@@ -86,7 +93,11 @@ typedef int ( *LauncherMain_t )( int argc, char **argv );
 // screen in hardware. 960x544 (native) was tried: the GPU became the
 // limit (the render thread waited 6-15 ms a frame at the swap), and
 // 640x368 looked better in play
-static int s_nDisplayW = 640, s_nDisplayH = 368;
+#ifndef VITA_DEFAULT_W
+#define VITA_DEFAULT_W 640	// build.sh HL2_VITA_RES=<w>x<h> for a test build
+#define VITA_DEFAULT_H 368
+#endif
+static int s_nDisplayW = VITA_DEFAULT_W, s_nDisplayH = VITA_DEFAULT_H;
 
 static void TraceFreeMemory( const char *when )
 {
@@ -196,6 +207,18 @@ extern "C" int __wrap_vglInitExtended( int legacy_pool_size, int width, int heig
 	so_trace( "vglInitExtended: RAM threshold %d MB instead of SDL's %d MB",
 		VITA_GL_RAM_THRESHOLD / ( 1024 * 1024 ), ram_threshold / ( 1024 * 1024 ) );
 	vglSetCircularPoolSize( VITA_GL_CIRCULAR_POOL_SIZE );
+#ifdef VITA_RELEASE_TITLE_ID
+	// a test build (build.sh HL2_VITA_TEST) uses the release app's shader
+	// cache: the same shaders compile to the same code
+	vglSetShaderCachePath( "ux0:data/shader_cache/" VITA_RELEASE_TITLE_ID );
+#endif
+#ifdef VITA_VGL_MEM_TEST
+	// Test build (build.sh, HL2_VITA_VGL_MEM=1): shader code in VRAM and the
+	// memory pools CPU-cached, as fgsfds's 2023 port set vitaGL up
+	vglUseVramForUSSE( 1 );
+	vglUseCachedMem( 1 );
+	so_trace( "vglInitExtended: test build, shader code in VRAM, cached memory pools" );
+#endif
 	so_trace( "vglInitExtended: display %dx%d (SDL asked for %dx%d)", s_nDisplayW, s_nDisplayH, width, height );
 	int result = __real_vglInitExtended( legacy_pool_size, s_nDisplayW, s_nDisplayH, VITA_GL_RAM_THRESHOLD, msaa );
 	s_bGLUp = true;
