@@ -1909,7 +1909,10 @@ void Host_ReadConfiguration()
 	// system, renderables and particles split across the job pool's two
 	// workers. host_thread_mode 1 runs the server frame as a job alongside
 	// the client's (see CBasePlayer::IsUserCmdDataValid for the left-stick
-	// fix it needed); snd_mix_async only works on consoles.
+	// fix it needed). snd_mix_async stays off: mixing on its own thread
+	// (core 1) works, but the PC code paths the Vita takes reach shared
+	// tables from the mixer that nothing locks (engine/audio/snd_dma.cpp
+	// S_Update_)
 	Cbuf_AddText(
 		"cl_threaded_bone_setup 1; cl_threaded_client_leaf_system 1; r_threaded_renderables 1;"
 		"r_threaded_particles 1; host_thread_mode 1\n" );
@@ -3831,8 +3834,9 @@ void _Host_RunFrame (float time)
 				pGameJob->SetServiceThread( g_nServerThread );
 			}
 #ifdef PLATFORM_VITA
-			// Worker 0 (core 1) takes the server job directly: one of the two
-			// workers shares core 2 with the queued render thread
+			// Worker 0 (core 1) takes the server job directly; worker 1 (also
+			// core 1, one priority step up) stays free for the client's
+			// parallel jobs
 			// (vita_server_worker 0 = shared job queue)
 			if ( vita_server_worker.GetBool() )
 				pGameJob->SetServiceThread( 0 );

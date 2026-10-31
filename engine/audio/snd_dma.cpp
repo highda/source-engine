@@ -37,6 +37,10 @@
 #include "pure_server.h"
 #include "filesystem/IQueuedLoader.h"
 #include "voice.h"
+#ifdef PLATFORM_VITA
+#include <psp2/kernel/threadmgr.h>
+#include "vita_perf.h"
+#endif
 #if defined( _X360 )
 #include "xbox/xbox_console.h"
 #include "xmp.h"
@@ -6576,6 +6580,16 @@ bool g_bMixThreadExit;
 ThreadHandle_t g_hMixThread;
 void S_Update_Thread()
 {
+#ifdef PLATFORM_VITA
+	// Core 1, with the job pool's workers (the server frame, 25-30% busy);
+	// the engine thread (core 0) and the render thread (core 2) are the
+	// busy ones. Two priority steps above the workers (worker 1 is one
+	// up): equal priorities aren't time-sliced on the Vita, and the mixer
+	// (~2 ms every 33 ms) mustn't wait out a long server or loading job
+	sceKernelChangeThreadCpuAffinityMask( sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_1 );
+	sceKernelChangeThreadPriority( sceKernelGetThreadId(), sceKernelGetThreadCurrentPriority() - 2 );
+	so_thread_register( "sound mix" );
+#endif
 	float frameTime = THREADED_MIX_TIME * 0.001f;
 	double lastFrameTime = Plat_FloatTime();
 
@@ -6620,7 +6634,30 @@ void S_ShutdownMixThread()
 
 void S_Update_( float mixAheadTime )
 {
-	if ( !IsConsole() || !snd_mix_async.GetBool() )
+	// The Vita can mix on its own thread too, like the consoles (mixing and
+	// MP3 decoding were 2-3 ms of each engine thread frame, d1_trainstation_02;
+	// on core 1 they leave 0.8). Off by default (snd_mix_async 1 to try):
+	// the Vita takes the PC paths, which the console design never ran on
+	// the mixer thread. Known open ends before it can be the default:
+	// - MIX_PaintChannels -> S_LoadSound -> CheckAudioSourceCache calls
+	//   CSfxTable::IsPrecachedSound (a sound string table lookup) and may
+	//   insert into the audio source cache, for every channel on every mix,
+	//   while the server and main threads insert into or rebuild those
+	//   tables (runtime precache, level changes)
+	// - sentence words load on the mixer thread (audio source cache, the
+	//   wave data cache's handle tree) while S_PrecacheSound,
+	//   S_PrefetchSound, S_ReloadFilesInList and the preload purge run
+	//   unlocked on other threads
+	// - S_GetCurrentlyPlayingMusic (saves), S_RestartSong (loads),
+	//   S_GetActiveSounds and S_GetCurrentStaticSounds read channels
+	//   without g_SndMutex
+	// - S_Update_Thread loops without sleeping when a mix takes over 33 ms
+#ifdef PLATFORM_VITA
+	const bool bAsyncPlatform = true;
+#else
+	const bool bAsyncPlatform = IsConsole();
+#endif
+	if ( !bAsyncPlatform || !snd_mix_async.GetBool() )
 	{
 		S_ShutdownMixThread();
 		S_Update_Guts( mixAheadTime );
