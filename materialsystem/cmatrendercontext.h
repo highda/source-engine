@@ -245,7 +245,20 @@ protected:
 	ShaderViewport_t					m_Viewport;
 	CMaterialSystem *					m_pMaterialSystem;
 
+#ifdef PLATFORM_VITA
+	// a third for vita_queue_frames 2: a frame's render data (bone
+	// matrices, flex weights) lives until the render thread has drawn it,
+	// and with two frames queued that's two frames after it was filled
+	static CMemoryStack					sm_RenderData[3];
+	static int							sm_nRenderStacks;
+public:
+	// 2 or 3 stacks in rotation; only while no queued frame is in flight.
+	// False if the third couldn't be set up
+	static bool							SetRenderDataStackCount( int nStacks );
+protected:
+#else
 	static CMemoryStack					sm_RenderData[2];
+#endif
 	static int							sm_nRenderLockCount;
 	static int							sm_nRenderStack;
 	static int							sm_nInitializeCount;

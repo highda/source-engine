@@ -114,7 +114,30 @@ void SetupDirtyDiskReportFunc()
 //-----------------------------------------------------------------------------
 // Globals
 //-----------------------------------------------------------------------------
+#ifdef PLATFORM_VITA
+CMemoryStack CMatRenderContextBase::sm_RenderData[3];
+int CMatRenderContextBase::sm_nRenderStacks = 2;
+static int s_nVitaRenderDataSize;
+static int s_nVitaRenderDataCommit;
+
+bool CMatRenderContextBase::SetRenderDataStackCount( int nStacks )
+{
+	if ( nStacks == 3 && !sm_RenderData[2].GetBase() )
+	{
+		if ( !sm_RenderData[2].Init( s_nVitaRenderDataSize, s_nVitaRenderDataCommit, 0, 32 ) )
+		{
+			sm_RenderData[2].Term();
+			return false;
+		}
+	}
+	// the current stack (this frame's data) stays as it is: the next
+	// frame's switch takes the rotation from there
+	sm_nRenderStacks = nStacks;
+	return true;
+}
+#else
 CMemoryStack CMatRenderContextBase::sm_RenderData[2];
+#endif
 int	CMatRenderContextBase::sm_nRenderLockCount = 0;
 int	CMatRenderContextBase::sm_nRenderStack = 0;
 int	CMatRenderContextBase::sm_nInitializeCount = 0;
@@ -194,6 +217,11 @@ InitReturnVal_t CMatRenderContextBase::Init( )
 
 		sm_RenderData[0].Init( nSize, nCommitSize, 0, 32 );
 		sm_RenderData[1].Init( nSize, nCommitSize, 0, 32 );
+#ifdef PLATFORM_VITA
+		s_nVitaRenderDataSize = nSize;
+		s_nVitaRenderDataCommit = nCommitSize;
+		sm_nRenderStacks = 2;
+#endif
 		sm_nRenderStack = 0;
 		sm_nRenderLockCount = 0;
 	}
@@ -208,6 +236,9 @@ void CMatRenderContextBase::Shutdown( )
 	{
 		sm_RenderData[0].Term();
 		sm_RenderData[1].Term();
+#ifdef PLATFORM_VITA
+		sm_RenderData[2].Term();
+#endif
 	}
 }
 
@@ -220,6 +251,9 @@ void CMatRenderContextBase::CompactMemory()
 	}
 	sm_RenderData[0].FreeAll();
 	sm_RenderData[1].FreeAll();
+#ifdef PLATFORM_VITA
+	sm_RenderData[2].FreeAll();
+#endif
 }
 
 void CMatRenderContextBase::MarkRenderDataUnused( bool bFrameBegin )
@@ -250,7 +284,11 @@ void CMatRenderContextBase::MarkRenderDataUnused( bool bFrameBegin )
 	// Switch stacks
 	if ( bFrameBegin )
 	{
+#ifdef PLATFORM_VITA
+		sm_nRenderStack = ( sm_nRenderStack + 1 ) % sm_nRenderStacks;
+#else
 		sm_nRenderStack = 1 - sm_nRenderStack;
+#endif
 		// Clear the new stack
 #ifdef _DEBUG
 		memset( sm_RenderData[sm_nRenderStack].GetBase(), 0xFF, RenderDataSizeUsed() );

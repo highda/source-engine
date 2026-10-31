@@ -562,6 +562,12 @@ CMaterialSystem::CMaterialSystem()
 #endif
 	m_bGeneratedConfig = false;
 	m_pActiveAsyncJob = NULL;
+#ifdef PLATFORM_VITA
+	m_pVitaOlderAsyncJob = NULL;
+	m_nVitaAsyncSkips = 0;
+	m_nVitaQueueFrames = 1;
+	m_bVitaQueueFramesFailed = false;
+#endif
 	m_pMatQueueThreadPool = NULL;
 	m_IdealThreadMode = m_ThreadMode = MATERIAL_SINGLE_THREADED;
 	m_nServiceThread = 0;
@@ -857,6 +863,12 @@ InitReturnVal_t CMaterialSystem::Init()
 #else
 	for ( int i = 0; i < ARRAYSIZE( m_QueuedRenderContexts ); i++ )
 	{
+#ifdef PLATFORM_VITA
+		// the third is for vita_queue_frames 2 only, set up when first used
+		// (each queue's memory stacks commit whole megabytes on the Vita)
+		if ( i >= 2 )
+			continue;
+#endif
 		if ( !m_QueuedRenderContexts[i].IsInitialized() )
 		{
 			if ( !m_QueuedRenderContexts[i].Init( this, &m_HardwareRenderContext ) )
@@ -1245,6 +1257,13 @@ void CMaterialSystem::ForceSingleThreaded()
 	}
 	if ( GetThreadMode() != MATERIAL_SINGLE_THREADED )
 	{
+#ifdef PLATFORM_VITA
+		if ( m_pVitaOlderAsyncJob )
+		{
+			m_pVitaOlderAsyncJob->WaitForFinish();
+			SafeRelease( m_pVitaOlderAsyncJob );
+		}
+#endif
 		if ( m_pActiveAsyncJob && !m_pActiveAsyncJob->IsFinished() )
 		{
 			m_pActiveAsyncJob->WaitForFinish();
@@ -1258,6 +1277,10 @@ void CMaterialSystem::ForceSingleThreaded()
 		m_pRenderContext.Set( &m_HardwareRenderContext );
 		for ( int i = 0; i < ARRAYSIZE( m_QueuedRenderContexts ); i++ )
 		{
+#ifdef PLATFORM_VITA
+			if ( !m_QueuedRenderContexts[i].IsInitialized() )
+				continue;	// the third, never used
+#endif
 			Assert( m_QueuedRenderContexts[i].IsInitialized() );
 			m_QueuedRenderContexts[i].EndQueue(true);
 		}
@@ -3552,6 +3575,13 @@ static const char *GetMatString( enum MaterialThreadMode_t ThreadMode )
 #ifdef PLATFORM_VITA
 ConVar vita_matqueue_core( "vita_matqueue_core", "2", FCVAR_NONE, "Vita: core the queued material system's render thread runs on (0-2; -1 = any)" );
 ConVar vita_queued_render( "vita_queued_render", "1", FCVAR_NONE, "Vita: run the material system, shaders and GL on a render thread (queued material system); 0 = single threaded" );
+// Frames the engine thread may queue ahead of the render thread. With 1 the
+// engine waits at each frame's end for the render thread to finish the
+// previous frame, so when the two threads take turns being the slower one
+// (both 80-90% busy in busy scenes) each waits for the other in turn. 2
+// absorbs that, at the cost of a frame of input latency and a third queue's
+// memory: off by default
+ConVar vita_queue_frames( "vita_queue_frames", "1", FCVAR_NONE, "Vita: frames queued for the render thread (1, or 2 = one more frame of latency for smoother overlap)", true, 1, true, 2 );
 #endif
 ConVar mat_queue_mode( "mat_queue_mode", "-1", FCVAR_ARCHIVE, "The queue/thread mode the material system should use: -1=default, 0=synchronous single thread"
 #ifdef MAT_QUEUE_MODE_PROFILE
@@ -3768,11 +3798,76 @@ void CMaterialSystem::EndFrame( void )
 
 			IThreadPool* pThreadPool = CreateMatQueueThreadPool();
 
+#ifdef PLATFORM_VITA
+			// vita_queue_frames 2: wait for the older of the two queued
+			// frames only; the previous one may still run while this one is
+			// handed over. The texture manager's post-async update needs the
+			// render thread idle: it runs when the pipeline happens to be
+			// empty, and when it has work (texture loads, releases) the
+			// previous frame is waited for after 8 frames at the latest
+			int nQueueFrames = m_bVitaQueueFramesFailed ? 1 : clamp( vita_queue_frames.GetInt(), 1, 2 );
+			// A change of setting waits for the whole pipeline first: the
+			// contexts and render data stacks rotate differently, and the
+			// next ones must not be in use by the render thread
+			const bool bModeChange = ( nQueueFrames != m_nVitaQueueFrames );
+			if ( m_pVitaOlderAsyncJob )
+			{
+				VITA_PERF_SCOPE( VITA_PERF_MATQUEUE_WAIT );
+				m_pVitaOlderAsyncJob->WaitForFinish( TT_INFINITE, pThreadPool );
+				SafeRelease( m_pVitaOlderAsyncJob );
+			}
+			bool bPipelineIdle = true;
 			if ( m_pActiveAsyncJob && !m_pActiveAsyncJob->IsFinished() )
 			{
-#ifdef PLATFORM_VITA
-				VITA_PERF_SCOPE( VITA_PERF_MATQUEUE_WAIT );
-#endif
+				if ( nQueueFrames >= 2 && !bModeChange && ( m_nVitaAsyncSkips < 8 || !TextureManager()->HasPostAsyncWork() ) )
+				{
+					bPipelineIdle = false;
+					if ( m_nVitaAsyncSkips < 8 )
+						m_nVitaAsyncSkips++;
+				}
+				else
+				{
+					VITA_PERF_SCOPE( VITA_PERF_MATQUEUE_WAIT );
+					m_pActiveAsyncJob->WaitForFinish( TT_INFINITE, pThreadPool );
+				}
+			}
+			if ( bPipelineIdle )
+			{
+				SafeRelease( m_pActiveAsyncJob );
+				m_nVitaAsyncSkips = 0;
+				OnRenderingAsyncComplete();
+			}
+			else
+			{
+				m_pVitaOlderAsyncJob = m_pActiveAsyncJob;
+				m_pActiveAsyncJob = NULL;
+			}
+			if ( bModeChange )
+			{
+				// the pipeline is empty (waited for above): set up the third
+				// context and render data stack on first use; a failure
+				// keeps one frame queued for good
+				if ( nQueueFrames >= 2 && !m_QueuedRenderContexts[2].IsInitialized() &&
+					!m_QueuedRenderContexts[2].Init( this, &m_HardwareRenderContext ) )
+				{
+					m_QueuedRenderContexts[2].Shutdown();
+					m_bVitaQueueFramesFailed = true;
+					nQueueFrames = 1;
+				}
+				if ( !CMatRenderContextBase::SetRenderDataStackCount( nQueueFrames + 1 ) )
+				{
+					m_bVitaQueueFramesFailed = true;
+					nQueueFrames = 1;
+					CMatRenderContextBase::SetRenderDataStackCount( 2 );
+				}
+				m_nVitaQueueFrames = nQueueFrames;
+			}
+			// one context per queued frame plus the one being filled; the
+			// next is free: its frame was waited for above
+			const int nContexts = nQueueFrames + 1;
+#else
+			if ( m_pActiveAsyncJob && !m_pActiveAsyncJob->IsFinished() )
+			{
 				m_pActiveAsyncJob->WaitForFinish(TT_INFINITE, pThreadPool);
 
 				// Sync with GPU if we had a job for it, even if it finished early on CPU!
@@ -3784,10 +3879,12 @@ void CMaterialSystem::EndFrame( void )
 			SafeRelease( m_pActiveAsyncJob );
 
 			OnRenderingAsyncComplete();
+			const int nContexts = ARRAYSIZE( m_QueuedRenderContexts );
+#endif
 
 			CMatQueuedRenderContext *pPrevContext = &m_QueuedRenderContexts[m_iCurQueuedContext];
 
-			m_iCurQueuedContext = ( ( m_iCurQueuedContext + 1 ) % ARRAYSIZE( m_QueuedRenderContexts) );
+			m_iCurQueuedContext = ( ( m_iCurQueuedContext + 1 ) % nContexts );
 			m_QueuedRenderContexts[m_iCurQueuedContext].BeginQueue( pPrevContext );
 			m_pRenderContext.Set( &m_QueuedRenderContexts[m_iCurQueuedContext] );
 
@@ -3852,6 +3949,13 @@ void CMaterialSystem::EndFrame( void )
 
 		case MATERIAL_QUEUED_THREADED:
 			{
+#ifdef PLATFORM_VITA
+				if ( m_pVitaOlderAsyncJob )
+				{
+					m_pVitaOlderAsyncJob->WaitForFinish();
+					SafeRelease( m_pVitaOlderAsyncJob );
+				}
+#endif
 				if ( m_pActiveAsyncJob )
 				{
 					m_pActiveAsyncJob->WaitForFinish();
@@ -3890,6 +3994,10 @@ void CMaterialSystem::EndFrame( void )
 			m_pRenderContext.Set( &m_HardwareRenderContext );
 			for ( int i = 0; i < ARRAYSIZE( m_QueuedRenderContexts ); i++ )
 			{
+#ifdef PLATFORM_VITA
+				if ( !m_QueuedRenderContexts[i].IsInitialized() )
+					continue;	// the third, never used
+#endif
 				Assert( m_QueuedRenderContexts[i].IsInitialized() );
 				m_QueuedRenderContexts[i].EndQueue( true );
 			}

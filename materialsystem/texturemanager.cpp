@@ -721,6 +721,9 @@ public:
 	virtual void RequestAllMipmaps( ITextureInternal* pTex );
 	virtual void EvictAllTextures();
 	virtual void UpdatePostAsync();
+#ifdef PLATFORM_VITA
+	virtual bool HasPostAsyncWork();
+#endif
 
 	virtual void ReleaseAsyncScratchVTF( IVTFTexture* pScratchVTF );
 
@@ -1273,6 +1276,9 @@ private:
 	CTSQueue< AsyncLoadJob_t *> m_pendingJobs;
 	CTSQueue< AsyncLoadJob_t *> m_completedJobs;
 	CTSQueue< IVTFTexture *> m_asyncScratchVTFs;
+
+public:
+	bool HasCompletedJobs() { return m_completedJobs.Count() != 0; }
 };
 
 //-----------------------------------------------------------------------------
@@ -3120,6 +3126,14 @@ void CTextureManager::UpdatePostAsync()
 	// Finally, flush any immediate release textures marked for cleanup that are still unreferenced.
 	CleanupPossiblyUnreferencedTextures();
 }
+
+#ifdef PLATFORM_VITA
+bool CTextureManager::HasPostAsyncWork()
+{
+	return ( m_pAsyncLoader && m_pAsyncLoader->HasCompletedJobs() ) || m_asyncStreamingRequests.Count() != 0 ||
+		m_textureStreamingRequests.Count() != 0 || m_PossiblyUnreferencedTextures.Count() != 0;
+}
+#endif
 
 void CTextureManager::ReleaseAsyncScratchVTF( IVTFTexture *pScratchVTF )
 {

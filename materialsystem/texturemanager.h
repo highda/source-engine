@@ -151,6 +151,11 @@ public:
 	virtual void EvictAllTextures() = 0;
 
 	virtual void UpdatePostAsync() = 0;
+#ifdef PLATFORM_VITA
+	// Anything for UpdatePostAsync to do (vita_queue_frames 2 runs it only
+	// when the render thread is idle, and waits for that only when needed)
+	virtual bool HasPostAsyncWork() = 0;
+#endif
 
 	virtual void ReleaseAsyncScratchVTF( IVTFTexture* pScratchVTF ) = 0;
 

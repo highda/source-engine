@@ -623,7 +623,12 @@ private:
 	CTHREADLOCAL(IMatRenderContextInternal *) m_pRenderContext;
 	CMatRenderContext						m_HardwareRenderContext;
 
+#ifdef PLATFORM_VITA
+	// a third for vita_queue_frames 2 (two frames queued for the render thread)
+	CMatQueuedRenderContext					m_QueuedRenderContexts[3];
+#else
 	CMatQueuedRenderContext					m_QueuedRenderContexts[2];
+#endif
 	int										m_iCurQueuedContext;
 
 	MaterialThreadMode_t					m_ThreadMode;
@@ -714,6 +719,12 @@ private:
 	//---------------------------------
 
 	CJob *									m_pActiveAsyncJob;
+#ifdef PLATFORM_VITA
+	CJob *									m_pVitaOlderAsyncJob;	// the frame before m_pActiveAsyncJob's (vita_queue_frames 2)
+	int										m_nVitaAsyncSkips;		// frames since the pipeline was last idle
+	int										m_nVitaQueueFrames;		// frames queued ahead, as last set up (1 or 2)
+	bool									m_bVitaQueueFramesFailed;	// the third context or render data stack couldn't be set up
+#endif
 	CUtlVector<uint32>						m_threadEvents;
 
 	IThreadPool *							m_pMatQueueThreadPool;
