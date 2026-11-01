@@ -1813,6 +1813,125 @@ static void VitaMapTourFrame()
 			s_nVitaMapTour = -1;
 	}
 }
+
+//-----------------------------------------------------------------------------
+// Bench script (a test tool): -vitabench <name> reads cfg/<name>.txt, lines
+// "<seconds> <console command>", and runs each command that many seconds
+// after the level is first in game. Two pseudo commands time a window:
+// "mark <label>" starts it, "end" logs its frames as "[vita] bench <label>:"
+// (fps, frame time average, median, 95th/99th percentile, worst). The
+// script's last line usually is "quit"
+//-----------------------------------------------------------------------------
+struct VitaBenchStep_t
+{
+	float m_flTime;
+	char m_szCmd[200];
+};
+static CUtlVector<VitaBenchStep_t> s_VitaBench;
+static int s_nVitaBenchNext = -1;		// -1: no script (or not loaded yet)
+static double s_flVitaBenchStart = 0;
+static double s_flVitaBenchLast = 0;
+static char s_szVitaBenchLabel[64];
+static CUtlVector<float> s_VitaBenchFrames;	// ms, while a window is open
+extern "C" void so_trace( const char *fmt, ... );	// launcher log, mirrored to the debug bridge
+extern "C" void so_perf_read( int counter, uint64_t *pCalls, uint64_t *pMicroseconds );
+static uint64_t s_nVitaBenchSwaps;
+
+static void VitaBenchLoad()
+{
+	static bool s_bTried = false;
+	if ( s_bTried )
+		return;
+	s_bTried = true;
+	const char *pszName = CommandLine()->ParmValue( "-vitabench", (const char *)NULL );
+	if ( !pszName )
+		return;
+	CUtlBuffer buf( 0, 0, CUtlBuffer::TEXT_BUFFER );
+	if ( !g_pFileSystem->ReadFile( va( "cfg/%s.txt", pszName ), "MOD", buf ) )
+	{
+		Msg( "[vita] bench: cfg/%s.txt not found\n", pszName );
+		return;
+	}
+	char szLine[256];
+	while ( buf.IsValid() )
+	{
+		buf.GetLine( szLine, sizeof( szLine ) );
+		if ( !szLine[0] )
+			break;
+		char *pszEnd = NULL;
+		float flTime = strtod( szLine, &pszEnd );
+		if ( pszEnd == szLine )
+			continue;
+		while ( *pszEnd == ' ' || *pszEnd == '\t' )
+			pszEnd++;
+		VitaBenchStep_t &step = s_VitaBench[s_VitaBench.AddToTail()];
+		step.m_flTime = flTime;
+		V_strncpy( step.m_szCmd, pszEnd, sizeof( step.m_szCmd ) );
+		int nLen = V_strlen( step.m_szCmd );
+		while ( nLen > 0 && ( step.m_szCmd[nLen - 1] == '\n' || step.m_szCmd[nLen - 1] == '\r' ) )
+			step.m_szCmd[--nLen] = 0;
+	}
+	so_trace( "[vita] bench: %s, %d steps", pszName, s_VitaBench.Count() );
+	s_nVitaBenchNext = 0;
+}
+
+static int VitaBenchCompare( const float *a, const float *b )
+{
+	return ( *a < *b ) ? -1 : ( *a > *b ) ? 1 : 0;
+}
+
+static void VitaBenchEnd()
+{
+	int n = s_VitaBenchFrames.Count();
+	if ( !s_szVitaBenchLabel[0] || n < 2 )
+		return;
+	double flSum = 0;
+	for ( int i = 0; i < n; i++ )
+		flSum += s_VitaBenchFrames[i];
+	uint64_t nSwaps, nSwapUs;
+	so_perf_read( VITA_PERF_SWAP, &nSwaps, &nSwapUs );
+	s_VitaBenchFrames.Sort( VitaBenchCompare );
+	so_trace( "[vita] bench %s: %d frames in %.1f s, %.1f fps; frame ms avg %.1f, median %.1f, p95 %.1f, p99 %.1f, worst %.1f; %u swaps, %.1f presented fps",
+		s_szVitaBenchLabel, n, flSum / 1000.0, n * 1000.0 / flSum, flSum / n, s_VitaBenchFrames[n / 2],
+		s_VitaBenchFrames[( n * 95 ) / 100], s_VitaBenchFrames[( n * 99 ) / 100], s_VitaBenchFrames[n - 1],
+		(unsigned)( nSwaps - s_nVitaBenchSwaps ), ( nSwaps - s_nVitaBenchSwaps ) * 1000.0 / flSum );
+	s_szVitaBenchLabel[0] = 0;
+	s_VitaBenchFrames.RemoveAll();
+}
+
+static void VitaBenchFrame()
+{
+	VitaBenchLoad();
+	if ( s_nVitaBenchNext < 0 )
+		return;
+	double flNow = Plat_FloatTime();
+	if ( !sv.IsActive() || !cl.IsActive() || scr_drawloading )
+	{
+		s_flVitaBenchLast = 0;
+		return;
+	}
+	if ( s_flVitaBenchStart == 0 )
+		s_flVitaBenchStart = flNow;
+	if ( s_szVitaBenchLabel[0] && s_flVitaBenchLast != 0 )
+		s_VitaBenchFrames.AddToTail( ( flNow - s_flVitaBenchLast ) * 1000.0 );
+	s_flVitaBenchLast = flNow;
+	while ( s_nVitaBenchNext < s_VitaBench.Count() && flNow - s_flVitaBenchStart >= s_VitaBench[s_nVitaBenchNext].m_flTime )
+	{
+		const char *pszCmd = s_VitaBench[s_nVitaBenchNext++].m_szCmd;
+		if ( !V_strncmp( pszCmd, "mark ", 5 ) )
+		{
+			VitaBenchEnd();
+			V_strncpy( s_szVitaBenchLabel, pszCmd + 5, sizeof( s_szVitaBenchLabel ) );
+			uint64_t nSwapUs;
+			so_perf_read( VITA_PERF_SWAP, &s_nVitaBenchSwaps, &nSwapUs );
+			so_trace( "[vita] bench mark %s", s_szVitaBenchLabel );
+		}
+		else if ( !V_strcmp( pszCmd, "end" ) )
+			VitaBenchEnd();
+		else
+			Cbuf_AddText( va( "%s\n", pszCmd ) );
+	}
+}
 #endif
 
 void Host_ReadConfiguration()
@@ -3996,6 +4115,7 @@ void Host_RunFrame( float time )
 
 #ifdef PLATFORM_VITA
 	VitaMapTourFrame();
+	VitaBenchFrame();
 	VitaEngineCoreFrame();
 #endif
 

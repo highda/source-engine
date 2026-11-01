@@ -25,6 +25,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/touch.h>
 #include <psp2/power.h>
 #include <psp2/vshbridge.h>
 #include <psp2/message_dialog.h>
@@ -248,6 +249,7 @@ extern "C" int __wrap_vglInitExtended( int legacy_pool_size, int width, int heig
 extern "C" void glReadPixels( int x, int y, int width, int height, unsigned int format, unsigned int type, void *data );
 extern "C" void glGetIntegerv( unsigned int pname, int *data );
 extern "C" void glBindFramebuffer( unsigned int target, unsigned int framebuffer );
+extern "C" void glFinish( void );
 #define GL_COLOR_BUFFER_BIT_ 0x4000
 extern "C" void glClearColor( float red, float green, float blue, float alpha );
 extern "C" void glClear( unsigned int mask );
@@ -257,6 +259,7 @@ extern "C" size_t vglMemExternalInUse( void );
 extern "C" void vglGetProgramShaderCounts( int *programs, int *shaders );	// vitaGL fork
 extern "C" void vglGetBufferChurn( uint32_t *orphans, uint32_t *orphan_kb, uint32_t *reuses, uint32_t *spare_kb, uint32_t *copies, uint32_t *copy_kb );	// vitaGL fork
 extern "C" void vglGetShaderPatcherUsage( uint32_t *buffer_used, uint32_t *vertex_usse_used, uint32_t *fragment_usse_used, uint32_t *pool_size );	// vitaGL fork
+extern "C" void vglGetSceneStats( uint32_t *display, uint32_t *fbo, uint64_t *begin_us );	// vitaGL fork
 
 #define VITA_FRAME_W s_nDisplayW
 #define VITA_FRAME_H s_nDisplayH
@@ -346,6 +349,10 @@ extern "C" void so_request_screenshot( void )
 {
 	s_bScreenshotRequested = 1;
 }
+
+// GPU drain samples since the last 10 s log line (__wrap_vglSwapBuffers)
+static uint64_t s_nGpuDrainUs, s_nGpuDrainMaxUs;
+static int s_nGpuDrainSamples;
 
 extern "C" void __wrap_vglSwapBuffers( unsigned char has_commondialog )
 {
@@ -446,6 +453,33 @@ extern "C" void __wrap_vglSwapBuffers( unsigned char has_commondialog )
 		if ( nShaders > 4096 * 9 / 10 || nPrograms > 1024 * 9 / 10 || nPatchBuf > nPatchPool * 9 / 10 ||
 			 nPatchVert > nPatchPool * 9 / 10 || nPatchFrag > nPatchPool * 9 / 10 )
 			so_trace( "[vita] WARNING: a vitaGL shader/program/patcher limit is over 90%% used" );
+		// GPU side (-vitadebug): scenes begun per frame (each render target
+		// switch ends one scene and begins another), the time spent in
+		// sceGxmBeginScene, and the GPU drain: every 64th frame the render
+		// thread waits after its swap until the GPU is idle (glFinish). In
+		// CPU-bound scenes that's about the frame's GPU time, which the swap
+		// wait doesn't show there
+		if ( s_bVitaDebug )
+		{
+			static uint32_t s_nPrevDisplay, s_nPrevFbo;
+			static uint64_t s_nPrevBeginUs;
+			uint32_t nDisplay, nFbo;
+			uint64_t nBeginUs;
+			vglGetSceneStats( &nDisplay, &nFbo, &nBeginUs );
+			const int nFrames = s_nSwaps - s_nSwapsAtLog;
+			if ( nFrames > 0 && s_nLastLog )
+			{
+				so_trace( "gpu: scenes per frame %.2f display + %.2f fbo, sceGxmBeginScene %.2f ms/frame; drain after swap (1 frame in 64) avg %.1f ms, max %.1f ms (%d samples)",
+					( nDisplay - s_nPrevDisplay ) / (float)nFrames, ( nFbo - s_nPrevFbo ) / (float)nFrames,
+					( nBeginUs - s_nPrevBeginUs ) / 1000.0f / nFrames,
+					s_nGpuDrainSamples ? s_nGpuDrainUs / 1000.0f / s_nGpuDrainSamples : 0.0f, s_nGpuDrainMaxUs / 1000.0f, s_nGpuDrainSamples );
+			}
+			s_nPrevDisplay = nDisplay;
+			s_nPrevFbo = nFbo;
+			s_nPrevBeginUs = nBeginUs;
+			s_nGpuDrainUs = s_nGpuDrainMaxUs = 0;
+			s_nGpuDrainSamples = 0;
+		}
 		s_nLastLog = now;
 		s_nSwapsAtLog = s_nSwaps;
 	}
@@ -465,6 +499,16 @@ extern "C" void __wrap_vglSwapBuffers( unsigned char has_commondialog )
 	const uint64_t nSwapStart = so_perf_now();
 	__real_vglSwapBuffers( has_commondialog );
 	so_perf_add( 7, nSwapStart, 0 );	// VITA_PERF_SWAP
+	if ( s_bVitaDebug && ( s_nSwaps & 63 ) == 0 )
+	{
+		const uint64_t nDrainStart = so_perf_now();
+		glFinish();
+		const uint64_t nDrainUs = so_perf_now() - nDrainStart;
+		s_nGpuDrainUs += nDrainUs;
+		if ( nDrainUs > s_nGpuDrainMaxUs )
+			s_nGpuDrainMaxUs = nDrainUs;
+		s_nGpuDrainSamples++;
+	}
 }
 
 struct EngineArgs
@@ -1016,6 +1060,33 @@ int main( int argc, char **argv )
 	}
 #endif
 	so_trace( "detailed logs %s", s_bVitaDebug ? "on (-vitadebug)" : "off (add -vitadebug to commandline.txt for them)" );
+	if ( s_bVitaDebug )
+	{
+		// Test tool: what a thread identity costs (tier0's ThreadGetCurrentId
+		// is pthread_self, called on every fast mutex lock)
+		volatile uintptr_t sink = 0;
+		uint64_t t0 = sceKernelGetProcessTimeWide();
+		for ( int i = 0; i < 100000; i++ ) sink += (uintptr_t)pthread_self();
+		uint64_t t1 = sceKernelGetProcessTimeWide();
+		for ( int i = 0; i < 100000; i++ ) sink += (uintptr_t)sceKernelGetThreadId();
+		uint64_t t2 = sceKernelGetProcessTimeWide();
+		for ( int i = 0; i < 100000; i++ ) sink += (uintptr_t)sceKernelGetTLSAddr( 0x89 );
+		uint64_t t3 = sceKernelGetProcessTimeWide();
+		so_trace( "thread id cost per call: pthread_self %u ns, sceKernelGetThreadId %u ns, sceKernelGetTLSAddr %u ns",
+			(unsigned)( ( t1 - t0 ) / 100 ), (unsigned)( ( t2 - t1 ) / 100 ), (unsigned)( ( t3 - t2 ) / 100 ) );
+		// and a touch panel read (SDL and the input system read both panels
+		// every frame)
+		SceTouchData touch;
+		sceTouchSetSamplingState( SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START );
+		sceTouchSetSamplingState( SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START );
+		uint64_t t4 = sceKernelGetProcessTimeWide();
+		for ( int i = 0; i < 200; i++ ) sceTouchPeek( SCE_TOUCH_PORT_FRONT, &touch, 1 );
+		uint64_t t5 = sceKernelGetProcessTimeWide();
+		for ( int i = 0; i < 200; i++ ) sceTouchPeek( SCE_TOUCH_PORT_BACK, &touch, 1 );
+		uint64_t t6 = sceKernelGetProcessTimeWide();
+		so_trace( "touch read cost per call: front %u us, back %u us (200 each, the kernel call itself)",
+			(unsigned)( ( t5 - t4 ) / 200 ), (unsigned)( ( t6 - t5 ) / 200 ) );
+	}
 	so_perf_set_detail( s_bVitaDebug );
 	if ( s_bVitaDebug )
 		so_sd_benchmark( VITA_BASE_DIR "/" VITA_GAME_DIR );
