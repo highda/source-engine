@@ -383,7 +383,14 @@ void C_AR2Explosion::SimulateParticles( CParticleSimulateIterator *pIterator )
 			dt = 0.05; // yuck, air resistance function craps out at less then 20fps
 
 		// Update its lifetime.
+#ifdef PLATFORM_VITA
+		// in real time: the step is capped for the air resistance below, and
+		// the lifetime with it made a slow frame rate (the dust itself, at
+		// full resolution) keep the cloud up to 8 times longer
+		pParticle->m_Lifetime += pIterator->GetTimeDelta();
+#else
 		pParticle->m_Lifetime += dt; // pDraw->GetTimeDelta();
+#endif
 		if(pParticle->m_Lifetime > pParticle->m_Dwell)
 		{
 			// faded to nothing....
