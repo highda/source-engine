@@ -245,6 +245,10 @@ public:
 // will get the callbacks it needs to simulate and render the particles.
 //-----------------------------------------------------------------------------
 
+#ifdef PLATFORM_VITA
+void VitaFlushHalfResParticles();	// draws the deferred low resolution effects (CParticleEffectBinding::DrawModel)
+#endif
+
 abstract_class IParticleEffect
 {
 // Overridables.
@@ -271,6 +275,12 @@ public:
 
 	// Render the particles.
 	virtual void	RenderParticles( CParticleRenderIterator *pIterator ) = 0;
+
+#ifdef PLATFORM_VITA
+	// Drawn at low resolution after the view's translucent renderables
+	// (VitaFlushHalfResParticles): effects of large overlapping soft particles
+	virtual bool	VitaDrawHalfRes() const { return false; }
+#endif
 
 	// Implementing this is optional. It is called when an effect is removed. It is useful if
 	// you hold onto pointers to the particles you created (so when this is called, you should
@@ -521,6 +531,9 @@ public:
 	virtual bool					ShouldDraw( void );
 	virtual bool					IsTransparent( void );
 	virtual int						DrawModel( int flags );
+#ifdef PLATFORM_VITA
+	bool							VitaDeferHalfRes( int flags );	// deferred to VitaFlushHalfResParticles
+#endif
 
 
 private:

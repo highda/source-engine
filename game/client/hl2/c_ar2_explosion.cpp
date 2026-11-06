@@ -72,6 +72,10 @@ public:
 	
 	virtual void RenderParticles( CParticleRenderIterator *pIterator );
 	virtual void SimulateParticles( CParticleSimulateIterator *pIterator );
+#ifdef PLATFORM_VITA
+	// a cloud of screen-filling soft particles: drawn at low resolution
+	virtual bool VitaDrawHalfRes() const { return true; }
+#endif
 
 
 public:

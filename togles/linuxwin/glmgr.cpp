@@ -2392,6 +2392,11 @@ void VitaCheckRenderThread( const char *pszWhat )
 }
 #endif
 
+#ifdef PLATFORM_VITA
+// the context the D3D device draws with (ToGLVitaOffscreenParticles)
+static GLMContext *s_pVitaContext;
+#endif
+
 GLMContext::GLMContext( IDirect3DDevice9 *pDevice, GLMDisplayParams *params )
 {
 	m_nNumDirtySamplers = 0;
@@ -2574,8 +2579,14 @@ GLMContext::GLMContext( IDirect3DDevice9 *pDevice, GLMDisplayParams *params )
 	memset( m_drawingProgram, 0, sizeof( m_drawingProgram ) );
 	m_bDirtyPrograms = true;
 #ifdef PLATFORM_VITA
+	s_pVitaContext = this;
 	m_nVitaPairKey = 0;
 	m_pVitaSmokeRawTex = NULL;
+	m_bVitaOffscreen = false;
+	m_nVitaOffFBO = m_nVitaOffTex = m_nVitaDepthTex = 0;
+	m_nVitaOffW = m_nVitaOffH = 0;
+	m_nVitaOffSceneFBO = 0;
+	memset( &m_vitaOffViewport, 0, sizeof( m_vitaOffViewport ) );
 #endif
 	memset( m_programParamsF , 0, sizeof( m_programParamsF ) );
 	memset( m_programParamsB , 0, sizeof( m_programParamsB ) );
@@ -2772,6 +2783,10 @@ void GLMContext::Reset()
 
 GLMContext::~GLMContext	()
 {
+#ifdef PLATFORM_VITA
+	if ( s_pVitaContext == this )
+		s_pVitaContext = NULL;
+#endif
 	if (m_debugFontTex)
 	{
 		DelTex( m_debugFontTex );
@@ -5959,5 +5974,170 @@ void GLMTriggerDebuggerBreak()
 // What the fuck is that?
 //	static signed short nada[] = { -1,-1,-1,-1 };
 //	gGL->glColor4sv( nada );
+}
+#endif
+
+#ifdef PLATFORM_VITA
+extern int g_nVitaOffscreenW, g_nVitaOffscreenH;	// cglmprogram.cpp
+
+// vitaGL calls ToGL's GL table doesn't carry
+extern "C" void glBlendFuncSeparate( GLenum srcRGB, GLenum dstRGB, GLenum srcAlpha, GLenum dstAlpha );
+extern "C" void glTexImage2D( GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *data );
+extern "C" void glFramebufferTexture2D( GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level );
+extern "C" void vglTexImageDepthBuffer( GLenum target );
+extern "C" void vglBlitPremultiplied( GLboolean enable );
+extern "C" void vglBlitOffset( float x, float y );
+
+#define VITA_OFFSCREEN_DIV	4	// the particle buffer's size: the viewport's over this
+#define VITA_OFFSCREEN_BLUR	2	// pairs of blur passes over it
+static GLuint s_nVitaBlurFBO, s_nVitaBlurTex;
+
+// Particles at low resolution. Begin: the scene's depth (vitaGL keeps it in
+// memory, STORE_DEPTH_STENCIL) goes on texture unit 15 for the particle
+// shader to hide what's behind it (GLM_VITA_KEY_OFFSCREEN), and drawing
+// moves to a framebuffer a quarter of the viewport, cleared to nothing. The
+// draws blend color as the scene would and accumulate alpha as coverage
+// (VitaOffscreenDrawState), so the buffer holds premultiplied color. End: the
+// buffer is blended over the scene (vglBlitPremultiplied, scaled up
+// bilinearly), and the state ToGL keeps is put back
+void GLMContext::VitaOffscreenParticles( bool bBegin )
+{
+	if ( bBegin == m_bVitaOffscreen || !m_boundDrawFBO )
+		return;
+
+	if ( bBegin )
+	{
+		m_ViewportBox.Read( &m_vitaOffViewport, 0 );
+		const int nW = MAX( 1, ( m_vitaOffViewport.width + VITA_OFFSCREEN_DIV - 1 ) / VITA_OFFSCREEN_DIV );
+		const int nH = MAX( 1, ( m_vitaOffViewport.height + VITA_OFFSCREEN_DIV - 1 ) / VITA_OFFSCREEN_DIV );
+		g_nVitaOffscreenW = nW;
+		g_nVitaOffscreenH = nH;
+		m_nVitaOffSceneFBO = m_boundDrawFBO->m_name;
+
+		gGL->glActiveTexture( GL_TEXTURE15 );
+		if ( !m_nVitaOffFBO || nW != m_nVitaOffW || nH != m_nVitaOffH )
+		{
+			if ( !m_nVitaOffFBO )
+			{
+				gGL->glGenFramebuffers( 1, &m_nVitaOffFBO );
+				gGL->glGenTextures( 1, &m_nVitaOffTex );
+				gGL->glGenTextures( 1, &m_nVitaDepthTex );
+			}
+			gGL->glBindTexture( GL_TEXTURE_2D, m_nVitaOffTex );
+			glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA, nW, nH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+			gGL->glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+			gGL->glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+			gGL->glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+			gGL->glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+			gGL->glBindFramebuffer( GL_FRAMEBUFFER, m_nVitaOffFBO );
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_nVitaOffTex, 0 );
+
+			// the second buffer the blur passes bounce through
+			if ( !s_nVitaBlurFBO )
+			{
+				gGL->glGenFramebuffers( 1, &s_nVitaBlurFBO );
+				gGL->glGenTextures( 1, &s_nVitaBlurTex );
+			}
+			gGL->glBindTexture( GL_TEXTURE_2D, s_nVitaBlurTex );
+			glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA, nW, nH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+			gGL->glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+			gGL->glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+			gGL->glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+			gGL->glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+			gGL->glBindFramebuffer( GL_FRAMEBUFFER, s_nVitaBlurFBO );
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_nVitaBlurTex, 0 );
+			m_nVitaOffW = nW;
+			m_nVitaOffH = nH;
+		}
+
+		// the scene's depth, read as a texture
+		gGL->glBindFramebuffer( GL_READ_FRAMEBUFFER, m_nVitaOffSceneFBO );
+		gGL->glBindTexture( GL_TEXTURE_2D, m_nVitaDepthTex );
+		vglTexImageDepthBuffer( GL_TEXTURE_2D );
+		gGL->glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		gGL->glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		if ( m_activeTexture >= 0 )
+			gGL->glActiveTexture( GL_TEXTURE0 + m_activeTexture );
+
+		gGL->glBindFramebuffer( GL_FRAMEBUFFER, m_nVitaOffFBO );
+		gGL->glViewport( 0, 0, m_nVitaOffW, m_nVitaOffH );
+		gGL->glColorMask( 1, 1, 1, 1 );
+		gGL->glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+		gGL->glClear( GL_COLOR_BUFFER_BIT );
+		m_ClearColor.Flush();
+		m_ColorMaskSingle.Flush();
+		m_bVitaOffscreen = true;
+	}
+	else
+	{
+		m_bVitaOffscreen = false;
+
+		// a tent blur of the low resolution edges, where the particles stop
+		// at the scene: bilinear copies half a texel off, there and back
+		for ( int i = 0; i < VITA_OFFSCREEN_BLUR; i++ )
+		{
+			gGL->glBindFramebuffer( GL_READ_FRAMEBUFFER, m_nVitaOffFBO );
+			gGL->glBindFramebuffer( GL_DRAW_FRAMEBUFFER, s_nVitaBlurFBO );
+			vglBlitOffset( 0.5f, 0.5f );
+			gGL->glBlitFramebuffer( 0, 0, m_nVitaOffW, m_nVitaOffH, 0, 0, m_nVitaOffW, m_nVitaOffH, GL_COLOR_BUFFER_BIT, GL_LINEAR );
+			gGL->glBindFramebuffer( GL_READ_FRAMEBUFFER, s_nVitaBlurFBO );
+			gGL->glBindFramebuffer( GL_DRAW_FRAMEBUFFER, m_nVitaOffFBO );
+			vglBlitOffset( -0.5f, -0.5f );
+			gGL->glBlitFramebuffer( 0, 0, m_nVitaOffW, m_nVitaOffH, 0, 0, m_nVitaOffW, m_nVitaOffH, GL_COLOR_BUFFER_BIT, GL_LINEAR );
+		}
+		vglBlitOffset( 0.0f, 0.0f );
+
+		gGL->glBindFramebuffer( GL_DRAW_FRAMEBUFFER, m_nVitaOffSceneFBO );
+		gGL->glBindFramebuffer( GL_READ_FRAMEBUFFER, m_nVitaOffFBO );
+		vglBlitPremultiplied( GL_TRUE );
+		gGL->glBlitFramebuffer( 0, 0, m_nVitaOffW, m_nVitaOffH,
+			m_vitaOffViewport.x, m_vitaOffViewport.y, m_vitaOffViewport.x + m_vitaOffViewport.width, m_vitaOffViewport.y + m_vitaOffViewport.height,
+			GL_COLOR_BUFFER_BIT, GL_LINEAR );
+		vglBlitPremultiplied( GL_FALSE );
+		gGL->glBindFramebuffer( GL_READ_FRAMEBUFFER, m_boundReadFBO ? m_boundReadFBO->m_name : 0 );
+
+		// what ToGL has set, back in GL
+		m_ViewportBox.Flush();
+		m_BlendFactor.Flush();
+		m_DepthTestEnable.Flush();
+		m_ColorMaskSingle.Flush();
+
+		// and the texture ToGL has bound on unit 15
+		gGL->glActiveTexture( GL_TEXTURE15 );
+		CGLMTex *pTex = m_samplers[15].m_pBoundTex;
+		gGL->glBindTexture( pTex ? pTex->m_texGLTarget : GL_TEXTURE_2D, pTex ? pTex->m_texName : 0 );
+		if ( m_activeTexture >= 0 )
+			gGL->glActiveTexture( GL_TEXTURE0 + m_activeTexture );
+	}
+	m_bDirtyPrograms = true;
+}
+
+// Per draw while drawing particles at low resolution: the viewport scaled
+// to the buffer, no depth test (the shader hides what's behind the scene),
+// all channels written, alpha accumulated as coverage, and the scene's depth
+// on unit 15 (sampler binding may have changed it)
+void GLMContext::VitaOffscreenDrawState( void )
+{
+	GLViewportBox_t vp;
+	m_ViewportBox.Read( &vp, 0 );
+	gGL->glViewport( ( vp.x - m_vitaOffViewport.x ) / VITA_OFFSCREEN_DIV, ( vp.y - m_vitaOffViewport.y ) / VITA_OFFSCREEN_DIV, MAX( 1, vp.width / VITA_OFFSCREEN_DIV ), MAX( 1, vp.height / VITA_OFFSCREEN_DIV ) );
+	gGL->glDisable( GL_DEPTH_TEST );
+	gGL->glColorMask( 1, 1, 1, 1 );
+	GLBlendFactor_t blend;
+	m_BlendFactor.Read( &blend, 0 );
+	glBlendFuncSeparate( blend.srcfactor, blend.dstfactor, GL_ONE, GL_ONE_MINUS_SRC_ALPHA );
+	gGL->glActiveTexture( GL_TEXTURE15 );
+	gGL->glBindTexture( GL_TEXTURE_2D, m_nVitaDepthTex );
+	if ( m_activeTexture >= 0 )
+		gGL->glActiveTexture( GL_TEXTURE0 + m_activeTexture );
+}
+
+// The client's call (on the render thread, in order with its draws). The
+// context is the one the D3D device draws with (GLMgr::GetCurrentContext
+// returns the SDL context, not a GLMContext)
+DLL_EXPORT void ToGLVitaOffscreenParticles( bool bBegin )
+{
+	if ( s_pVitaContext )
+		s_pVitaContext->VitaOffscreenParticles( bBegin );
 }
 #endif

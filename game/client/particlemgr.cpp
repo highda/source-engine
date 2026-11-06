@@ -8,6 +8,11 @@
 
 
 #include "cbase.h"
+#ifdef PLATFORM_VITA
+#include <dlfcn.h>
+#include "tier1/callqueue.h"
+#include "viewrender.h"
+#endif
 #include "particlemgr.h"
 #include "particledraw.h"
 #include "materialsystem/imesh.h"
@@ -319,6 +324,11 @@ int CParticleEffectBinding::DrawModel( int flags )
 	{
 		return 0;
 	}
+
+#ifdef PLATFORM_VITA
+	if ( VitaDeferHalfRes( flags ) )
+		return 1;
+#endif
 
 	SetDrawn( true );
 	
@@ -2429,3 +2439,70 @@ void CParticleMgr::StatsSpewResults()
 
 
 
+
+#ifdef PLATFORM_VITA
+//-----------------------------------------------------------------------------
+// Low resolution particles. Effects that ask for it (VitaDrawHalfRes: large
+// overlapping soft particles, e.g. the AR2 explosion dust, where layers of
+// screen-filling sprites cost more fill rate than the Vita has) are deferred
+// in the main view and drawn together at the end of its translucent
+// renderables into a low resolution buffer, which ToGL then blends over the
+// scene (GLMContext::VitaOffscreenParticles, on the render thread in order
+// with the draws). The shader hides them behind the scene by its depth buffer,
+// which needs the soft particle combo: off with mat_reduceparticles.
+//-----------------------------------------------------------------------------
+static ConVar vita_halfres_particles( "vita_halfres_particles", "1", 0, "Draw large soft particle effects (explosion dust) at low resolution" );
+
+struct VitaDeferredEffect_t { CParticleEffectBinding *m_pBinding; int m_nFlags; };
+static CUtlVector<VitaDeferredEffect_t> s_VitaDeferred;
+static bool s_bVitaDrawingDeferred = false;
+
+typedef void ( *ToGLVitaOffscreenParticlesFn_t )( bool bBegin );
+static ToGLVitaOffscreenParticlesFn_t VitaOffscreenFn()
+{
+	static ToGLVitaOffscreenParticlesFn_t s_pfn = (ToGLVitaOffscreenParticlesFn_t)dlsym( RTLD_DEFAULT, "ToGLVitaOffscreenParticles" );
+	return s_pfn;
+}
+
+bool CParticleEffectBinding::VitaDeferHalfRes( int flags )
+{
+	if ( s_bVitaDrawingDeferred || !m_pSim || !m_pSim->VitaDrawHalfRes() || !vita_halfres_particles.GetBool() || !VitaOffscreenFn() )
+		return false;
+	static ConVarRef mat_reduceparticles( "mat_reduceparticles" );
+	if ( mat_reduceparticles.IsValid() && mat_reduceparticles.GetBool() )
+		return false;
+	// the main view only: other views (3D skybox, water, monitors) draw to
+	// their own targets and depth
+	if ( CurrentViewID() != VIEW_MAIN )
+		return false;
+	VitaDeferredEffect_t deferred = { this, flags };
+	s_VitaDeferred.AddToTail( deferred );
+	return true;
+}
+
+static void VitaOffscreenCall( bool bBegin )
+{
+	VitaOffscreenFn()( bBegin );
+}
+
+void VitaFlushHalfResParticles()
+{
+	if ( !s_VitaDeferred.Count() )
+		return;
+	CMatRenderContextPtr pRenderContext( materials );
+	ICallQueue *pCallQueue = pRenderContext->GetCallQueue();
+	if ( pCallQueue )
+		pCallQueue->QueueCall( VitaOffscreenCall, true );
+	else
+		VitaOffscreenCall( true );
+	s_bVitaDrawingDeferred = true;
+	for ( int i = 0; i < s_VitaDeferred.Count(); i++ )
+		s_VitaDeferred[i].m_pBinding->DrawModel( s_VitaDeferred[i].m_nFlags );
+	s_bVitaDrawingDeferred = false;
+	s_VitaDeferred.RemoveAll();
+	if ( pCallQueue )
+		pCallQueue->QueueCall( VitaOffscreenCall, false );
+	else
+		VitaOffscreenCall( false );
+}
+#endif

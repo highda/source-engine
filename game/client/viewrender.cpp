@@ -4312,6 +4312,10 @@ void CRendering3dView::DrawTranslucentRenderablesNoWorld( bool bInSkybox )
 		--iCurTranslucentEntity;
 	}
 
+#ifdef PLATFORM_VITA
+	VitaFlushHalfResParticles();
+#endif
+
 	// Reset the blend state.
 	render->SetBlend( 1 );
 }
@@ -4593,6 +4597,10 @@ void CRendering3dView::DrawTranslucentRenderables( bool bInSkybox, bool bShadowD
 
 	// Draw any queued-up detail props from previously visited leaves
 	DetailObjectSystem()->RenderTranslucentDetailObjects( CurrentViewOrigin(), CurrentViewForward(), CurrentViewRight(), CurrentViewUp(), nDetailLeafCount, pDetailLeafList );
+
+#ifdef PLATFORM_VITA
+	VitaFlushHalfResParticles();
+#endif
 
 	// Reset the blend state.
 	render->SetBlend( 1 );

@@ -196,6 +196,7 @@ public:
 	GLuint					VitaCompileSpecialized( uint nKey, bool *pbFailed );	// 0 if it can't be compiled now
 	GLuint					VitaCompileFragmentText( const char *pText, const char *pWhat, bool bNoDiscard, bool *pbFailed, GLenum nStage = GL_FRAGMENT_SHADER );
 	char					*m_pVitaSpecSource;				// NULL for shaders that aren't specialized; vertexlit_and_unlit_generic vertex shaders keep theirs for the smoke variant
+	bool					m_bVitaOccludable;				// soft particle combo: can be drawn at low resolution
 	struct VitaSpecialized_t { uint m_nKey; GLuint m_shader; };
 	VitaSpecialized_t		m_vitaSpecialized[8];
 	int						m_nVitaSpecialized;
@@ -242,12 +243,16 @@ struct GLMShaderPairInfo
 // discard line itself goes only into the shader's alpha test variant
 #define GLM_VITA_ALPHATEST_MARKER "// alpha test discard (variant only)"
 #define GLM_VITA_ALPHATEST_DISCARD "if( gl_FragData[0].a < alpha_ref ) { discard; };"
+// The soft particle depth read of vertexlit_and_unlit_generic_ps20b's DEPTHBLEND
+// combos as ToGL translates them (r0.xy: the screen position)
+#define GLM_VITA_SOFTPARTICLE_READ "r1 = texture2D( sampler10, r0.xy );"
 
 // Shader pair key bits (the pair cache's extra key)
 #define GLM_VITA_KEY_ALPHATEST		1	// the pixel shader's alpha test variant
 #define GLM_VITA_KEY_SPECIALIZED	2	// a specialized variant (CGLMProgram::VitaSpecializedShader):
 #define GLM_VITA_KEY_C12_SHIFT		2	// bits 2-5: c12.xyzw, each 0 or 1
 #define GLM_VITA_KEY_SRGB			64	// bit 6: flSRGBWrite is 1
+#define GLM_VITA_KEY_OFFSCREEN		128	// drawn at low resolution (GLMContext::VitaOffscreenParticles): hidden behind the scene's depth
 #define GLM_VITA_KEY_SMOKE			256	// the smoke pair: both shaders' smoke variants (CGLMProgram::VitaSmokeKind)
 
 // Smoke pixel shader bodies (CGLMProgram::VitaSmokeKind)

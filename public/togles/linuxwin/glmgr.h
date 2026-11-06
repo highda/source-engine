@@ -1662,6 +1662,17 @@ class GLMContext
 			}
 		}
 
+	public:
+		// Particles drawn at low resolution (VitaOffscreenParticles): drawn
+		// into m_nVitaOffFBO, hidden behind the scene by its depth buffer
+		// (m_nVitaDepthTex, texture unit 15), then blended over the scene
+		void							VitaOffscreenParticles( bool bBegin );
+		void							VitaOffscreenDrawState( void );	// per draw while on (FlushDrawStates)
+		bool							m_bVitaOffscreen;
+		GLuint							m_nVitaOffFBO, m_nVitaOffTex, m_nVitaDepthTex;
+		int								m_nVitaOffW, m_nVitaOffH;
+		GLViewportBox_t					m_vitaOffViewport;		// the scene's viewport at the pass's start
+		GLuint							m_nVitaOffSceneFBO;		// the scene's framebuffer
 #endif
 		
 		GLState<GLDepthTestEnable_t>	m_DepthTestEnable;	

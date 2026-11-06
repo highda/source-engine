@@ -61,6 +61,10 @@
 // later alpha-tested draw only loads it from the cache
 static bool s_bVitaCompileAlphaTestNow;
 
+// The low resolution particle buffer's size (GLMContext::VitaOffscreenParticles),
+// in the shader text: this is 960x544's, set again when a pass starts
+int g_nVitaOffscreenW = 240, g_nVitaOffscreenH = 136;
+
 // A variant's source kept LZSS-compressed (text: halved or better), as is
 // when it doesn't compress, or NULL out of memory
 static char *VitaPackText( const std::string &text )
@@ -178,6 +182,7 @@ CGLMProgram::CGLMProgram( GLMContext *ctx, EGLMProgramType type )
 	m_pVitaAlphaTestSource = NULL;
 	m_pVitaSpecSource = NULL;
 	m_nVitaSpecialized = 0;
+	m_bVitaOccludable = false;
 	m_nVitaSmokeKind = -1;
 	m_vitaSmokeVertexShader = 0;
 	m_bVitaSmokeVertexFailed = false;
@@ -448,6 +453,7 @@ void	CGLMProgram::Compile( EGLMProgramLang lang )
 			m_nVitaSpecialized = 0;
 			free( m_pVitaSpecSource );
 			m_pVitaSpecSource = NULL;
+			m_bVitaOccludable = false;
 			m_nVitaSmokeKind = -1;
 			if ( m_vitaSmokeVertexShader )
 				gGL->glDeleteShader( m_vitaSmokeVertexShader );
@@ -485,7 +491,13 @@ void	CGLMProgram::Compile( EGLMProgramLang lang )
 					// particles): the plain text is kept for its specialized
 					// variants (VitaSpecializedShader)
 					if ( !V_strncmp( m_shaderName, "vertexlit_and_unlit_generic_ps", 30 ) )
+					{
 						m_pVitaSpecSource = VitaPackText( vitaSource );
+						// soft particles read the depth at the projected
+						// position in oT6: those can be drawn at half
+						// resolution (VitaCompileSpecialized)
+						m_bVitaOccludable = vitaSource.find( GLM_VITA_SOFTPARTICLE_READ ) != std::string::npos;
+					}
 
 					// PREPARE SHADERS: into the shader cache now, the object
 					// deleted at once (ToGLVitaCompileAlphaTestVariants)
@@ -510,6 +522,13 @@ void	CGLMProgram::Compile( EGLMProgramLang lang )
 							const GLuint warmed = VitaCompileSpecialized( s_nWarmKeys[i], NULL );
 							if ( warmed )
 								gGL->glDeleteShader( warmed );
+							// and soft particles at low resolution
+							if ( m_bVitaOccludable && !( s_nWarmKeys[i] & ( 2 << GLM_VITA_KEY_C12_SHIFT ) ) )
+							{
+								const GLuint warmedOff = VitaCompileSpecialized( s_nWarmKeys[i] | GLM_VITA_KEY_OFFSCREEN, NULL );
+								if ( warmedOff )
+									gGL->glDeleteShader( warmedOff );
+							}
 						}
 						// and the smoke variant
 						if ( VitaSmokeKind( true ) )
@@ -838,10 +857,6 @@ GLuint CGLMProgram::VitaCompileSpecialized( uint nKey, bool *pbFailed )
 	std::string text( pPlain );
 	free( pPlain );
 
-	char szC12[96];
-	V_snprintf( szC12, sizeof( szC12 ), "\n\tvec4 vita_c12 = vec4( %d.0, %d.0, %d.0, %d.0 );",
-		( nKey >> GLM_VITA_KEY_C12_SHIFT ) & 1, ( nKey >> ( GLM_VITA_KEY_C12_SHIFT + 1 ) ) & 1,
-		( nKey >> ( GLM_VITA_KEY_C12_SHIFT + 2 ) ) & 1, ( nKey >> ( GLM_VITA_KEY_C12_SHIFT + 3 ) ) & 1 );
 	const size_t nMain = text.find( "void main()" );
 	const size_t nBrace = nMain != std::string::npos ? text.find( '{', nMain ) : std::string::npos;
 	if ( nBrace == std::string::npos )
@@ -892,13 +907,72 @@ GLuint CGLMProgram::VitaCompileSpecialized( uint nKey, bool *pbFailed )
 		return VitaCompileFragmentText( text.c_str(), "smoke variant", true, pbFailed );
 	}
 
-	for ( size_t n = text.find( "pc[12]", nBrace ); n != std::string::npos; n = text.find( "pc[12]", n ) )
-		text.replace( n, 6, "vita_c12" );
-	text.insert( nBrace + 1, szC12 );
-	const char *pMix = "sRGBFragData, flSRGBWrite )";
-	const size_t nMix = text.find( pMix );
-	if ( nMix != std::string::npos )
-		text.replace( nMix, strlen( pMix ), ( nKey & GLM_VITA_KEY_SRGB ) ? "sRGBFragData, 1.0 )" : "sRGBFragData, 0.0 )" );
+	// low resolution (GLM_VITA_KEY_OFFSCREEN): there's no depth buffer to
+	// test against, so the shader hides the fragment where the scene's depth
+	// (sampler15, at the fragment's pixel, the two surfaces being drawn the
+	// same way up) is nearer than its own (gl_FragCoord.z, the value the
+	// depth test would compare). Not from oT6: its z isn't clip z (the
+	// vertex shader puts cViewProjZ there), and its screen position doesn't
+	// hold for these view space sprites
+	// The usual case (translucent, vertex alpha, range fog, sRGB write) as a
+	// shader of its own: the same result for far fewer instructions. One read
+	// of the scene depth does occlusion and soft fade: view z is about
+	// near / ( 1 - depth ) (near 7), the fade runs over 50 units
+	// (DEPTHBLENDSCALE) and it's zero behind the scene. sRGB by a curve on
+	// sqrt, within 2/255 of pow( x, 1 / 2.2 ), for the three log and exp
+	if ( ( nKey & GLM_VITA_KEY_OFFSCREEN ) && ( nKey & GLM_VITA_KEY_SPECIALIZED ) && ( nKey & GLM_VITA_KEY_SRGB )
+		&& ( ( nKey >> GLM_VITA_KEY_C12_SHIFT ) & 15 ) == 8 )
+	{
+		char szBody[1024];
+		V_snprintf( szBody, sizeof( szBody ),
+			"\n\tvec4 t = texture2D( sampler0, oT0.xy );"
+			"\n\tfloat dS = texture2D( sampler15, gl_FragCoord.xy * vec2( %f, %f ) ).x;"
+			"\n\tfloat a = t.w * pc[1].w * oT2.w * clamp( 0.14 / max( 1.0 - dS, 0.00001 ) - 0.14 / ( 1.0 - gl_FragCoord.z ), 0.0, 1.0 );"
+			"\n\tfloat f = clamp( min( oT6.z * pc[21].w - pc[21].x, pc[21].z ), 0.0, 1.0 );"
+			"\n\tvec3 s = sqrt( mix( t.xyz * pc[1].xyz * oT2.xyz * pc[30].x, pc[29].xyz, f * f ) );"
+			"\n\tgl_FragData[0] = vec4( s * ( 1.2069 + s * ( -0.3519 + s * 0.1469 ) ), a );"
+			"\n}\n",
+			1.0f / g_nVitaOffscreenW, 1.0f / g_nVitaOffscreenH );
+		text.erase( nBrace + 1 );
+		text += szBody;
+		text.insert( nMain, "uniform sampler2D sampler15;\n\n" );
+		return VitaCompileFragmentText( text.c_str(), "low resolution particle variant", true, pbFailed );
+	}
+
+	if ( nKey & GLM_VITA_KEY_OFFSCREEN )
+	{
+		const size_t nRead = text.find( GLM_VITA_SOFTPARTICLE_READ );
+		const size_t nMarker = text.find( GLM_VITA_ALPHATEST_MARKER );
+		if ( nRead == std::string::npos || nMarker == std::string::npos || nRead < nBrace )
+		{
+			Warning( "[vita] low resolution variant of %s: no soft particle read, using the plain shader\n", m_shaderName );
+			if ( pbFailed )
+				*pbFailed = true;
+			return 0;
+		}
+		char szVisible[160];
+		V_snprintf( szVisible, sizeof( szVisible ), "\n\tfloat vita_visible = ( gl_FragCoord.z <= texture2D( sampler15, gl_FragCoord.xy * vec2( %f, %f ) ).x ) ? 1.0 : 0.0;",
+			1.0f / g_nVitaOffscreenW, 1.0f / g_nVitaOffscreenH );
+		text.replace( nMarker, sizeof( GLM_VITA_ALPHATEST_MARKER ) - 1, "gl_FragData[0].a *= vita_visible;" );
+		text.insert( nRead + sizeof( GLM_VITA_SOFTPARTICLE_READ ) - 1, szVisible );
+		text.insert( nMain, "uniform sampler2D sampler15;\n\n" );
+	}
+
+	if ( nKey & GLM_VITA_KEY_SPECIALIZED )
+	{
+		const size_t nBody = text.find( '{', text.find( "void main()" ) );
+		char szC12[96];
+		V_snprintf( szC12, sizeof( szC12 ), "\n\tvec4 vita_c12 = vec4( %d.0, %d.0, %d.0, %d.0 );",
+			( nKey >> GLM_VITA_KEY_C12_SHIFT ) & 1, ( nKey >> ( GLM_VITA_KEY_C12_SHIFT + 1 ) ) & 1,
+			( nKey >> ( GLM_VITA_KEY_C12_SHIFT + 2 ) ) & 1, ( nKey >> ( GLM_VITA_KEY_C12_SHIFT + 3 ) ) & 1 );
+		for ( size_t n = text.find( "pc[12]", nBody ); n != std::string::npos; n = text.find( "pc[12]", n ) )
+			text.replace( n, 6, "vita_c12" );
+		text.insert( nBody + 1, szC12 );
+		const char *pMix = "sRGBFragData, flSRGBWrite )";
+		const size_t nMix = text.find( pMix );
+		if ( nMix != std::string::npos )
+			text.replace( nMix, strlen( pMix ), ( nKey & GLM_VITA_KEY_SRGB ) ? "sRGBFragData, 1.0 )" : "sRGBFragData, 0.0 )" );
+	}
 
 	return VitaCompileFragmentText( text.c_str(), "specialized variant", true, pbFailed );
 }
@@ -1462,7 +1536,7 @@ bool CGLMShaderPair::SetProgramPair( CGLMProgram *vp, CGLMProgram *fp, uint nVit
 		// others a specialized variant where the key has one
 		if ( nVitaKey & GLM_VITA_KEY_ALPHATEST )
 			m_fragmentShader = fp->VitaAlphaTestShader();
-		else if ( nVitaKey & GLM_VITA_KEY_SPECIALIZED )
+		else if ( nVitaKey & ( GLM_VITA_KEY_SPECIALIZED | GLM_VITA_KEY_OFFSCREEN ) )
 			m_fragmentShader = fp->VitaSpecializedShader( nVitaKey );
 		else
 			m_fragmentShader = fp->m_descs[kGLMGLSL].m_object.glsl;

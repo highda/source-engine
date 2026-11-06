@@ -191,7 +191,9 @@ FORCEINLINE void GLMContext::FlushDrawStates( uint nStartIndex, uint nEndIndex, 
 	{
 		uint nKey = m_AlphaTestEnable.GetData().enable ? GLM_VITA_KEY_ALPHATEST : 0;
 		const CGLMProgram *pFP = m_drawingProgram[ kGLMFragmentProgram ];
-		if ( !nKey && pFP && pFP->m_pVitaSpecSource )
+		if ( !nKey && m_bVitaOffscreen && pFP && pFP->m_bVitaOccludable )
+			nKey = GLM_VITA_KEY_OFFSCREEN;
+		if ( ( !nKey || nKey == GLM_VITA_KEY_OFFSCREEN ) && pFP && pFP->m_pVitaSpecSource )
 		{
 			const float *pC12 = m_programParamsF[ kGLMFragmentProgram ].m_values[ 12 ];
 			uint nFlags = 0;
@@ -204,7 +206,7 @@ FORCEINLINE void GLMContext::FlushDrawStates( uint nStartIndex, uint nEndIndex, 
 					bExact = false;
 			}
 			if ( bExact )
-				nKey = GLM_VITA_KEY_SPECIALIZED | ( nFlags << GLM_VITA_KEY_C12_SHIFT ) | ( m_FakeBlendEnableSRGB ? GLM_VITA_KEY_SRGB : 0 );
+				nKey |= GLM_VITA_KEY_SPECIALIZED | ( nFlags << GLM_VITA_KEY_C12_SHIFT ) | ( m_FakeBlendEnableSRGB ? GLM_VITA_KEY_SRGB : 0 );
 
 			// smoke: translucent with vertex alpha (c12 = 0 0 0 1), sRGB
 			// write, a known body, a vertexlit_and_unlit_generic vertex
@@ -711,6 +713,8 @@ FORCEINLINE void GLMContext::FlushDrawStates( uint nStartIndex, uint nEndIndex, 
 			m_pVitaSmokeRawTex = pTex0;
 		}
 	}
+	if ( m_bVitaOffscreen )
+		VitaOffscreenDrawState();
 #endif
 
 	return;
