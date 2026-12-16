@@ -1,0 +1,12 @@
+# vitaGL this trunk is built and tested with (launcher_vita/build.sh links ../vitaGL)
+repository: highda/vitaGL
+branch:     hl2-vita-rebase
+commit:     96358ff
+base:       Rinnegatamante/vitaGL master + LargeVegetable's HL2 commits + fork picks (PICKED.md in that branch)
+
+# What this trunk needs from it, beyond upstream vitaGL:
+#   3f08dd9  GL_EXT_texture_sRGB_decode (also offered as LargeVegetable/vitaGL#1)  -> PR #32
+#   7f85dbc  vglBlitPremultiplied                                                    -> low resolution dust
+#   96358ff  vglBlitOffset, vglProfileFrame                                          -> low resolution dust
+#   8128043  vglGetSceneStats                                                        -> vita bench GPU line
+# Build vitaGL with: sh build-hl2.sh
